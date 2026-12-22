@@ -28,7 +28,7 @@
 #
 # Dataset: the Job reads the 9 parquet shards from GCS (no internet in the pod). Copy them once:
 #   hf download Exgentic/agent-llm-traces-v2 --repo-type dataset --local-dir /tmp/agent-llm-traces-v2
-#   gcloud storage cp /tmp/agent-llm-traces-v2/data/train/*.parquet gs://<bucket>/datasets/agent-llm-traces-v2/
+#   gcloud storage cp /tmp/agent-llm-traces-v2/data/train/*.parquet gs://<bucket>/datasets/bench-data/agent-llm-traces-v2/
 #
 # Arms (same pods and vLLM args; only base_url and the <arm> in the GCS path change):
 #   t1-b  no EPP:  base_url http://<name>-direct:8000
@@ -145,7 +145,7 @@ spec:
             - gcloud storage rsync --recursive --exclude='.*\.(safetensors|bin|pth|pt)$'
               gs://<MODEL_GCS_URI> /data/tokenizer &&
               mkdir -p /data/traces &&
-              gcloud storage cp 'gs://<bucket>/datasets/agent-llm-traces-v2/*.parquet' /data/traces/
+              gcloud storage cp 'gs://<bucket>/datasets/bench-data/agent-llm-traces-v2/*.parquet' /data/traces/
           volumeMounts: [{name: data, mountPath: /data}]
       containers:
         - name: inference-perf
