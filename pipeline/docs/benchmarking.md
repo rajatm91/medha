@@ -1,7 +1,7 @@
 # Benchmarking a deployment
 
 How a deployment is load-tested with inference-perf (v0.7.1), what the results are used for, and how to run it.
-One command runs every workload against one deployment and stores the results in GCS:
+One command runs the workloads that set a model's price against one deployment and stores the results in GCS:
 
 ```bash
 ./run-benchmarks.sh -e <env> profiles/<name>.yaml <plan> ../benchmarks/generic
@@ -22,9 +22,10 @@ and every other run is scaled from that measurement.
 | 2. Measure | The chat rate the deployment holds within the latency limits | The job `gp-chat-sweep`: inference-perf finds the saturation rate and runs ten stages up to it | about 35 min |
 | 3. Read the knee | The last stage within the limits | `python3 lib/bench.py knee <report folder>` prints `BENCH_CHAT_RATE` and `BENCH_CHAT_E2E` | 1 min |
 | 4. Set | Put both values in the env file | One per deployment. A comparison run reuses the priced deployment's values | |
-| 5. Run | Every workload, each at six or seven load levels around its scaled rate | `./run-benchmarks.sh -e <env> <profile> <plan> ../benchmarks/generic` | about 25 h |
-| 6. Check | Each job's knee is inside its stages; repeats agree | "What to check in a result", below | |
-| 7. Price | Fit the weights `w` and `c` from the knees | Outside this script: the token-pricing design, "Measuring the weights" | |
+| 5. Run | The four workloads of the traffic mix, three passes, each job at five to seven load levels around its scaled rate | `./run-benchmarks.sh -e <env> <profile> <plan> ../benchmarks/generic` | about 8 h (estimate) |
+| 6. Check | Each job's knee is inside its stages; the three passes agree | "What to check in a result", below | |
+| 7. Price | The price level, from the median knee of each workload, with `w` = 4 and `c` = 0.1 | Outside this script: the token-pricing design | |
+| 8. Weights | Once per model: the shape cells and the prefix-hit runs, then fit `w` and `c` | `./run-benchmarks.sh ... --set weights`; the fit is in the token-pricing design, "Measuring the weights" | about 7 h (estimate) |
 
 The rules behind it:
 
@@ -35,9 +36,13 @@ The rules behind it:
 - **Open and closed loop.** Rate jobs (`gp-chat`, `gp-heavy-tail`, `gp-shared-prefix`, prefix-hit, shape) send at
   a fixed rate whatever the answer time, so a slow deployment shows as a queue. User jobs (`gp-multiturn`,
   `agentic-replay`, `voicebot-replay`) keep a fixed number of users, each waiting for its answer.
-- **Cold or warm.** Jobs that measure caching start on an empty cache (a reset before each). The others send
-  prompts nothing else sends and run back to back.
-- **Repeats.** What sets the price runs three times; take the median.
+- **Level and split.** The knees of the four mix workloads set the price level: the blended price is the cost per
+  hour over the tokens per second of the mix, and `w` and `c` cancel out of it. `w` and `c` only split that level
+  over input, cached input and output. So the four workloads are repeated, and the weights are measured once.
+- **Cold or warm.** Every run gets its own seed, so it sends prompts no earlier run sent, and jobs run back to
+  back. Two kinds of job get a reset first: `agentic-replay`, which replays the same recorded sessions whatever
+  the seed, and the prefix-hit runs, which measure the cache itself.
+- **Repeats.** The four mix workloads run three times, one whole pass after the other; take the median knee.
 - **Same load for both sides of a comparison.** Same `BENCH_CHAT_RATE`, same seeds, same stages.
 
 ## Strategy
@@ -46,8 +51,11 @@ The rules behind it:
 
 | Run | What for | Deployment | Jobs |
 | --- | --- | --- | --- |
-| **Pricing** (default) | The price per 1M tokens of a model | The one strategy the model runs on in production | All: six workloads, the prefix-hit runs, the shape grid. What sets the price runs three times. |
+| **Price** (default) | The price level per 1M tokens of a model | The one strategy the model runs on in production | `gp-chat`, `gp-heavy-tail`, `gp-multiturn`, `agentic-replay`, three passes |
+| **Weights** (`--set weights`) | `w` and `c`: how the level is split over output and cached input tokens | The same deployment, once per model | The fifteen shape cells, `prefix-hit-0-none`, `prefix-hit-50-cpu`, `prefix-hit-90-cpu`, once |
 | **Comparison** (`--set compare`) | How much a strategy gains over another (with or without the router, a new strategy such as P2P cache) | Each strategy in turn, same model and hardware | The six workloads, once |
+
+`prefix-hit-50-hbm`, `prefix-hit-90-hbm` and `gp-chat-sweep` are in no set: name them to run them.
 
 A price needs one deployment only, because production serves a model on one strategy. A comparison is an
 occasional study, run when a new strategy is introduced.
@@ -102,12 +110,12 @@ users  = rate x (BENCH_CHAT_E2E x cost / 2,700 + think time)
 ```
 
 4 and 0.1 are the price list's current weights for an output token and a cached input token. They are the
-same assumptions the pricing runs exist to replace with measured values, so they are rough. The stages are
+same assumptions the weights set exists to replace with measured values, so they are rough. The stages are
 spread around the scaled rate for that reason:
 
 | Kind of job | Stages |
 | --- | --- |
-| Open loop (rates) | 0.2 req/s for 120 s (near idle), then 0.5, 0.7, 0.85, 1.0, 1.15 and 1.4 x the scaled rate, 180 s each (300 s when the output is 1,024 tokens or more) |
+| Open loop (rates) | 0.2 req/s for 120 s (near idle), then 0.5, 0.7, 0.85, 1.0, 1.15 and 1.4 x the scaled rate, 180 s each. A shape cell's stage lasts five of its replies if that is longer: `BENCH_CHAT_E2E` x output / 300 each, so 240 s for 2,048 output tokens at the default 6 s |
 | Closed loop (users) | 0.1, 0.25, 0.5, 0.75, 1.0, 1.25 and 1.5 x the scaled users |
 | Sessions (agentic) | 0.25, 0.5, 0.75, 1.0 and 1.25 x the scaled sessions, 600 s each |
 | Voice bot | 25, 45, 70, 110 and 160 calls (the business load), then 1.0 and 1.25 x the scaled value if that is above 160 |
@@ -132,24 +140,34 @@ across models. The other jobs stretch with the context, so a model is tested at 
 
 ### The shape grid
 
-The full grid has 48 cells. Fifteen run by default: twelve corner and edge cells (inputs 1/128, 1/16, 1/4 and
-3/4 of the context x outputs 128, 512 and 2,048), which carry the fit of `w`, and three interior cells, which
-check that cost is linear in input and output. Any other cell runs when named: `shape-1024x256`. The lists are
-in `benchmarks/generic/suite.yaml`.
+The full grid has 48 cells. Fifteen run in the weights set: twelve corner and edge cells (inputs 1/128, 1/16,
+1/4 and 3/4 of the context x outputs 128, 512 and 1,024), which carry the fit of `w`, and three check cells,
+which test that cost is linear in input and output. Any other cell runs when named: `shape-1024x256`. The lists
+are in `benchmarks/generic/suite.yaml`.
+
+The fit stops at 1,024 output tokens. A longer reply outlasts most of a stage, so most of its requests live in
+the ramp-up or the drain and the percentiles understate a steady load. One check cell keeps 2,048 output tokens,
+with stages sized to its reply.
 
 ### Repeats and resets
 
-The pricing set runs every job once. Then the jobs that set the price run again until each has three runs
-(`BENCH_REPEATS`): the twelve fit cells (`w`) and `prefix-hit-0-none`, `prefix-hit-50-cpu`, `prefix-hit-90-cpu`
-(`c`). Take the median of the three. Every repeat runs the same stages; a shape cell also gets its own seed per
-repeat, so it sends prompts no earlier run sent.
+The price set runs three whole passes (`BENCH_REPEATS`), one after the other; take the median knee of each
+workload. The weights and comparison sets run once. Fifteen cells for a three-parameter fit already show the
+noise: rerun by name only a cell that lands far from the fitted plane.
 
-A reset gives a job an empty prefix cache. Only the jobs that measure caching, or that a warm cache would
-flatter, get one: `gp-multiturn`, `gp-shared-prefix`, `agentic-replay`, `voicebot-replay` and the prefix-hit
-runs. The others send prompts that nothing else sends, and run back to back.
+Every run of a job gets its own seed (`${{ seed }}` in the job file, from the job name and the pass), so it sends
+prompts no earlier run sent. The seed does not include the plan, so both sides of a comparison send the same
+prompts. A reset (an empty prefix cache) is left to the jobs a seed cannot help: `agentic-replay`, which replays
+the same recorded sessions whatever the seed, and the prefix-hit runs, which measure the cache itself. The reset
+deletes the model-server pods and restarts the EPP (`BENCH_RESET=pods`); `redeploy` is the slower, full one.
 
-Rough time for a 15-minute redeploy: first pass 12 to 13 hours, each repeat pass about 6.5 hours, a pricing run
-about 25 hours, a comparison run about 4 hours per strategy. `BENCH_RESET=pods` is faster than a redeploy.
+Check this once per deployment before trusting a price: run `gp-multiturn` after another job with no reset, and
+again after `BENCH_RESET=redeploy`. The cached share of the near-idle first stage and
+`vllm:external_prefix_cache_hits` must agree between the two. If the run without a reset shows more cache hits,
+add the job to `cold` in `suite.yaml`.
+
+Rough time, estimated from the stage lengths and not measured: a price pass 2.5 to 3 hours, three passes about
+8 hours, the weights set about 7 hours, a comparison run about 4 hours per strategy.
 
 ## How to run it
 
@@ -189,11 +207,17 @@ higher: the script says so, and the printed rate is a safe low start.
 
 It prints the job list and writes the filled-in job files to `.build/bench/<deployment>/<plan>/<date>/`.
 
-### Pricing run
+### Price run
 
 ```bash
 tmux new -s bench
 ./run-benchmarks.sh -e dev profiles/qwen3.6-35b-a3b-tiered-g4-384-gke.yaml tiered ../benchmarks/generic
+```
+
+The weights, once per model, on the same deployment:
+
+```bash
+./run-benchmarks.sh -e dev profiles/qwen3.6-35b-a3b-tiered-g4-384-gke.yaml tiered ../benchmarks/generic --set weights
 ```
 
 `tiered` is the plan: a label of your choice (lower-case letters, digits, `-`) that names the results folder.
@@ -251,8 +275,8 @@ Optional:
 | --- | --- | --- |
 | `BENCH_CHAT_E2E` | `6` | Seconds a `gp-chat` request takes at the knee (printed with the rate). Sizes the user and session counts |
 | `BENCH_RUN_DATE` | today | Results folder; reuse a value to resume, use another to keep an earlier result |
-| `BENCH_RESET` | `redeploy` | `redeploy`: `deploy.sh --delete`, then deploy. `pods`: delete the model-server pods and restart the EPP. `none`: never. `always`: before every job |
-| `BENCH_REPEATS` | `3` for the pricing set, else `1` | Runs of each repeated job (of each named job, when jobs are named) |
+| `BENCH_RESET` | `pods` | `pods`: delete the model-server pods and restart the EPP. `redeploy`: `deploy.sh --delete`, then deploy. `none`: never. `always`: before every job |
+| `BENCH_REPEATS` | `3` for the price set, else `1` | Passes of a set listed under `repeat` in `suite.yaml`; the other sets always run once. With named jobs: runs of each |
 | `BENCH_JOB_TIMEOUT` | `21600` | Seconds per job |
 | `BENCH_ENDPOINT` | the Gateway's address | Where the load goes |
 | `BENCH_MODEL` | the profile's model | Model name in requests |
@@ -304,7 +328,7 @@ the deployment is saturated at that stage, and its latencies describe a queue, n
   `vllm:external_prefix_cache_hits` is about zero in the `hbm` runs and well above zero in the `cpu` runs.
 - The three interior shape cells land near the plane fitted through the twelve fit cells. If not, cost is not
   linear and one `w` does not describe the model.
-- The three repeats of a job agree within a few percent at the knee.
+- The three passes of a workload agree within a few percent at the knee.
 
 ## Limits
 
@@ -326,8 +350,9 @@ rule: arithmetic over the inputs (`ctx`, `workload_ctx`, `pods`, `kv_tokens`, `c
 `shared_prefix_groups`), and the helpers `rate_stages(input, output, cached=0, duration=180)`,
 `user_stages(ctx_in=, new_in=, output=, think=, per_user=)`, `session_stages(ctx_in=, new_in=, output=, think=)`,
 `min`, `max`, `ceil`, `floor`, `round`, `pow2_floor`, `pow2_ceil`. After the stage helpers of a file,
-`max_stage_requests` and `max_level` hold its largest stage. Add the file's name to a set in `suite.yaml`, and
-to `cold` if a warm cache would change its result. `./run-benchmarks.sh ... --dry-run` shows the result;
+`max_stage_requests` and `max_level` hold its largest stage. Write every seed of the file as `${{ seed }}`, so
+no run repeats another's prompts. Add the file's name to a set in `suite.yaml`, and to `cold` if it sends the
+same prompts whatever the seed or measures the cache itself. `./run-benchmarks.sh ... --dry-run` shows the result;
 `python3 lib/bench.py` checks the rules engine.
 
 `benchmarks/manual/` keeps the earlier hand-written Gemma 4 files. The script runs a folder without a

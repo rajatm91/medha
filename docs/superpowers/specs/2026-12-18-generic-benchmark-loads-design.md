@@ -312,6 +312,12 @@ New settings, added to the allowed names in `lib/env.sh`: `BENCH_TPOT`, `BENCH_T
 
 ## Time budget
 
+> **Amended 2026-12-22.** The pricing set is split in two (`benchmarks/generic/suite.yaml`): `price`, the four
+> workloads of the traffic mix, run three times, and `weights`, the shape cells and three prefix-hit runs, run
+> once. The fit cells stop at 1,024 output tokens, every job is seeded per run, and only `agentic-replay` and the
+> prefix-hit runs are reset. Estimates, not measured: a price pass 2.5 to 3 h, three passes about 8 h, the weights
+> set about 7 h. The table below is the budget of the earlier layout. Current text: `pipeline/docs/benchmarking.md`.
+
 For a deployment like Qwen tiered (8 pods, about 12 minutes per redeploy):
 
 | Part | Jobs | About |

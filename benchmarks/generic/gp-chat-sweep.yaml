@@ -74,7 +74,7 @@ data:
       num_workers: 8
       worker_max_concurrency: 300     # 8 x 300 = 2,400 >= the 2,000-request probe burst in flight
       request_timeout: 840            # gateway timeoutSec 900 - 60
-      base_seed: 42
+      base_seed: ${{ seed }}
 
     metrics:                          # server-side metrics per stage, from Google Cloud Managed Prometheus
       type: prometheus

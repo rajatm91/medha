@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Benchmark sizing for run-benchmarks.sh: profile sizes + one measured rate -> job plan -> filled-in rules.
 
-  bench.py plan --suite SUITE.json --files "a b c" [--set pricing|compare] [--repeats N] [job ...]
+  bench.py plan --suite SUITE.json --files "a b c" [--set price|weights|compare] [--repeats N] [job ...]
   bench.py render --job NAME --vars JSON < template > filled
   bench.py knee REPORT_DIR                       BENCH_CHAT_RATE from the stage reports of a gp-chat-sweep run
   bench.py                                       self-check
@@ -110,8 +110,11 @@ def shape_cells(cap, pairs):
     return cells
 
 
-def shape_vars(job, i, o, repeat):
-    return {"input": i, "output": o, "stage_duration": 300 if o >= 1024 else 180,
+def shape_vars(cap, job, i, o, repeat):
+    # A stage lasts five replies end to end (180 s at least), so most requests start and finish inside it and the
+    # percentiles describe a steady load. A reply is taken to cost gp-chat's time per output token at the knee.
+    # shortcut: prefill time is left out, a few seconds even for the longest input; add it if stages get shorter
+    return {"input": i, "output": o, "stage_duration": max(180, 60 * math.ceil(5 * cap["chat_e2e"] * o / CHAT_OUT / 60)),
             "seed": zlib.crc32(f"{job}:{repeat}".encode()) % 2**31}
 
 
@@ -143,7 +146,7 @@ def plan(cap, suite, files, set_name, repeats, named):
     runs = []
 
     def add(job, tpl, i, o, rep):
-        v = shape_vars(job, i, o, rep) if tpl == "shape" else {"seed": zlib.crc32(f"{job}:{rep}".encode()) % 2**31}
+        v = shape_vars(cap, job, i, o, rep) if tpl == "shape" else {"seed": zlib.crc32(f"{job}:{rep}".encode()) % 2**31}
         runs.append((job, tpl, rep, is_cold(job), v))
 
     if named:
@@ -167,17 +170,10 @@ def plan(cap, suite, files, set_name, repeats, named):
     sets = suite.get("sets", {})
     if set_name not in sets:
         raise Refuse(f"no job set '{set_name}' in suite.yaml (it has: {', '.join(sets) or 'none'})")
-    for entry in sets[set_name]:
-        for j in expand(entry):
-            add(*j, 1)
-    rep_spec = suite.get("repeat", {})
-    again = ([(j, "shape", i, o) for j, i, o in fit] if rep_spec.get("shape") == "fit" else []) + \
-            [(j, j, None, None) for j in rep_spec.get("jobs", []) if j in usable]
-    first = {r[0] for r in runs}
-    for rep in range(2, repeats + 1):
-        for j in again:
-            if j[0] in first:
-                add(*j, rep)
+    jobs = [j for entry in sets[set_name] for j in expand(entry)]
+    for rep in range(1, (repeats if set_name in suite.get("repeat", []) else 1) + 1):    # a whole pass, then the next
+        for j in jobs:
+            add(*j, rep)
     return runs
 
 
@@ -331,7 +327,7 @@ def main(argv):
         cap = read_inputs(os.environ)
         if cmd == "plan":
             runs = plan(cap, json.load(open(o["suite"])), o.get("files", "").split(),
-                        o.get("set", "pricing"), int(o.get("repeats", 1)), rest)
+                        o.get("set", "price"), int(o.get("repeats", 1)), rest)
             for job, tpl, rep, cold, v in runs:
                 print("\t".join([job, tpl, str(rep), str(cold), json.dumps(v)]))
         elif cmd == "render":
@@ -351,31 +347,35 @@ def self_check():
     qwen = read_inputs(qwen_env)
     assert (qwen["prefix_groups_hbm"], qwen["prefix_groups_cpu"], qwen["shared_prefix_groups"]) == (128, 4096, 256), qwen
     assert qwen["cpu_tokens"] == 3023687, qwen["cpu_tokens"]
-    suite = {"shape": {"fit": [[f, o] for f in ("1/128", "1/16", "1/4", "3/4") for o in (128, 512, 2048)],
-                       "check": [["1/32", 1024], ["1/8", 1536], ["3/8", 256]]},
-             "sets": {"pricing": ["gp-chat", "gp-heavy-tail", "gp-multiturn", "gp-shared-prefix", "agentic-replay",
-                                  "voicebot-replay", "prefix-hit", "shape"],
+    suite = {"shape": {"fit": [[f, o] for f in ("1/128", "1/16", "1/4", "3/4") for o in (128, 512, 1024)],
+                       "check": [["1/32", 1024], ["1/8", 2048], ["3/8", 256]]},
+             "sets": {"price": ["gp-chat", "gp-heavy-tail", "gp-multiturn", "agentic-replay"],
+                      "weights": ["shape", "prefix-hit-0-none", "prefix-hit-50-cpu", "prefix-hit-90-cpu"],
                       "compare": ["gp-chat", "gp-heavy-tail", "gp-multiturn", "gp-shared-prefix", "agentic-replay",
                                   "voicebot-replay"]},
-             "cold": ["gp-multiturn", "gp-shared-prefix", "agentic-replay", "voicebot-replay", "prefix-hit"],
-             "repeat": {"shape": "fit", "jobs": ["prefix-hit-0-none", "prefix-hit-50-cpu", "prefix-hit-90-cpu"]}}
+             "cold": ["agentic-replay", "prefix-hit"],
+             "repeat": ["price"]}
     files = ["agentic-replay", "gp-chat", "gp-chat-sweep", "gp-heavy-tail", "gp-multiturn", "gp-shared-prefix",
              "prefix-hit-0-none", "prefix-hit-50-cpu", "prefix-hit-50-hbm", "prefix-hit-90-cpu", "prefix-hit-90-hbm",
              "shape", "voicebot-replay"]
     grid = [int(65536 * Fraction(f)) for f in ("1/128", "1/64", "1/32", "1/16", "1/8", "1/4", "3/8", "3/4")]
     assert grid == [512, 1024, 2048, 4096, 8192, 16384, 24576, 49152], grid
 
-    # job plan: 26 runs, 9 of them cold, then 15 per repeat pass
-    runs = plan(qwen, suite, files, "pricing", 3, [])
-    first = [r for r in runs if r[2] == 1]
-    assert len(first) == 26 and sum(r[3] for r in first) == 9, (len(first), sum(r[3] for r in first))
-    assert len(runs) == 26 + 2 * 15, len(runs)
-    assert [r[0] for r in first if r[1] == "shape"][:3] == ["shape-512x128", "shape-512x512", "shape-512x2048"]
-    assert len(plan(qwen, suite, files, "compare", 1, [])) == 6
-    assert "gp-chat-sweep" not in {r[0] for r in runs}
-    seeds = {(r[0], r[2]): r[4]["seed"] for r in runs if r[1] == "shape"}
-    assert len({seeds["shape-512x128", 1], seeds["shape-512x128", 2], seeds["shape-4096x128", 1], seeds["shape-4096x128", 2]}) == 4
-    assert [r[0] for r in plan(qwen, suite, files, "pricing", 1, ["shape-1024x256", "gp-chat"])] == ["shape-1024x256", "gp-chat"]
+    # job plan: the price set as three whole passes, one reset in each (agentic-replay); the weights set once
+    runs = plan(qwen, suite, files, "price", 3, [])
+    assert [(r[0], r[2], r[3]) for r in runs[:5]] == [("gp-chat", 1, 0), ("gp-heavy-tail", 1, 0), ("gp-multiturn", 1, 0),
+                                                      ("agentic-replay", 1, 1), ("gp-chat", 2, 0)], runs[:5]
+    assert len(runs) == 12 and len({r[4]["seed"] for r in runs}) == 12, runs       # every run sends its own prompts
+    weights = plan(qwen, suite, files, "weights", 3, [])
+    assert len(weights) == 18 and sum(r[3] for r in weights) == 3 and {r[2] for r in weights} == {1}, weights
+    assert [r[0] for r in weights][:3] == ["shape-512x128", "shape-512x512", "shape-512x1024"]
+    assert len(plan(qwen, suite, files, "compare", 3, [])) == 6
+    assert "gp-chat-sweep" not in {r[0] for r in runs + weights}
+    seconds = {r[0]: r[4]["stage_duration"] for r in weights if r[1] == "shape"}   # five replies, 180 s at least
+    assert (seconds["shape-512x128"], seconds["shape-49152x1024"], seconds["shape-8192x2048"]) == (180, 180, 240), seconds
+    slow_chat = read_inputs(dict(qwen_env, B_CHAT_E2E="11"))
+    assert shape_vars(slow_chat, "x", 512, 2048, 1)["stage_duration"] == 420
+    assert [r[0] for r in plan(qwen, suite, files, "price", 1, ["shape-1024x256", "gp-chat"])] == ["shape-1024x256", "gp-chat"]
 
     # load: gp-chat gets the measured rate back; other jobs scale by request cost; cached input is cheap
     assert near(job_load(qwen, 1500, 1500, 300)[0], 75) and near(job_load(qwen, 1500, 1500, 300)[1], 6)
@@ -411,14 +411,15 @@ def self_check():
     # Review Focus 1: no CPU tier -> no cpu prefix-hit jobs, no division by zero
     no_tier = read_inputs({k: v for k, v in qwen_env.items() if k not in ("B_CPU_BYTES", "B_KV_BYTES")})
     assert no_tier["cpu_tokens"] == 0 and no_tier["prefix_groups_cpu"] == 0
-    p = plan(no_tier, suite, files, "pricing", 3, [])
-    assert not [r for r in p if r[0].endswith("-cpu")] and len([r for r in p if r[2] == 1]) == 24
+    p = plan(no_tier, suite, files, "weights", 3, [])
+    assert not [r for r in p if r[0].endswith("-cpu")] and len(p) == 16, p
     # Review Focus 2: cells that do not fit the context are dropped
     tiny = read_inputs(dict(qwen_env, B_CTX="2048"))
     assert [c[0] for c in shape_cells(tiny, [["1/128", 128], ["3/4", 2048], ["3/4", 128]])] == ["shape-16x128", "shape-1536x128"]
     c8k = read_inputs(dict(qwen_env, B_CTX="8192"))
-    assert "shape-6144x2048" not in [c[0] for c in shape_cells(c8k, suite["shape"]["fit"])]            # exact fit: no room for BOS
-    p8k = {r[0] for r in plan(c8k, dict(suite, min_context={"voicebot-replay": 32768, "prefix-hit": 8192}), files, "pricing", 1, [])}
+    assert shape_cells(c8k, [["3/4", 2048]]) == []                                                     # exact fit: no room for BOS
+    p8k = {r[0] for name in ("compare", "weights")
+           for r in plan(c8k, dict(suite, min_context={"voicebot-replay": 32768, "prefix-hit": 8192}), files, name, 1, [])}
     assert "voicebot-replay" not in p8k and "prefix-hit-0-none" in p8k and "gp-chat" in p8k, p8k
     # missing inputs name the fix
     for var in ("B_CTX", "B_PODS", "B_KV_TOKENS"):

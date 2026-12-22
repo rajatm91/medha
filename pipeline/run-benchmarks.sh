@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the inference-perf jobs of a folder one after another against one deployment.
 #
-#   ./run-benchmarks.sh -e <env> <profile> <plan> <jobs dir> [--set pricing|compare] [job ...]
+#   ./run-benchmarks.sh -e <env> <profile> <plan> <jobs dir> [--set price|weights|compare] [job ...]
 #   ./run-benchmarks.sh -e dev profiles/qwen3.6-35b-a3b-tiered-g4-384-gke.yaml tiered ../benchmarks/generic
 #   ./run-benchmarks.sh -e dev profiles/qwen3.6-35b-a3b-g4-384-gke.yaml epp ../benchmarks/generic --set compare
 #   ./run-benchmarks.sh ... shape-1024x256 gp-chat    # only these jobs
@@ -18,11 +18,11 @@
 # BENCH_CHAT_RATE, which you measure once per deployment with the job gp-chat-sweep (docs/benchmarking.md):
 #   ./run-benchmarks.sh ... gp-chat-sweep             # 1. read the knee from its report
 #   BENCH_CHAT_RATE=75 ./run-benchmarks.sh ...        # 2. everything else
-# Without job names the "pricing" set runs: every workload once, then the jobs that
-# set the price again until each has BENCH_REPEATS runs. The deployment is reset only before the jobs
-# suite.yaml lists as cold.
+# Without job names the "price" set runs: the four workloads of the traffic mix, BENCH_REPEATS times.
+# --set weights runs the shape cells and the prefix-hit runs once: they give w and c.
+# The deployment is reset only before the jobs suite.yaml lists as cold.
 # A folder without one (benchmarks/manual): every *.yaml as written, a reset before each job after the first.
-# It takes hours to a day: run it under tmux or nohup.
+# It takes hours: run it under tmux or nohup.
 #
 # Settings (shell or the env file):
 #   BENCH_BUCKET            required: GCS bucket for the results (and the agentic traces)
@@ -31,9 +31,10 @@
 #   BENCH_MODEL             default the profile's model
 #   BENCH_RUN_DATE          default today (YYYY-MM-DD). Reuse a date to resume: finished runs are skipped
 #   BENCH_JOB_TIMEOUT       default 21600 (seconds, per job)
-#   BENCH_RESET             redeploy (default: deploy.sh --delete, then deploy) | pods (delete the model-server
-#                           pods, restart the EPP) | none | always (before every job)
-#   BENCH_REPEATS           runs of each repeated job; default 3 for the pricing set, else 1
+#   BENCH_RESET             pods (default: delete the model-server pods, restart the EPP) | redeploy
+#                           (deploy.sh --delete, then deploy) | none | always (before every job)
+#   BENCH_REPEATS           passes of a set suite.yaml lists under repeat (default 3; the other sets run once),
+#                           or runs of each named job (default 1)
 #   BENCH_CHAT_RATE         gp-chat req/s at the knee: the highest rate that met the latency limits in the
 #                           gp-chat-sweep report. Every load level is scaled from it. Needed for all jobs but the sweep
 #   BENCH_CHAT_E2E          default 6: seconds a gp-chat request takes at that rate (same report); sizes user counts
@@ -82,7 +83,7 @@ BENCH_BUCKET=${BENCH_BUCKET#gs://}; BENCH_BUCKET=${BENCH_BUCKET%/}   # the name 
 MODEL_NAME=${BENCH_MODEL:-$MODEL}
 RUN_DATE=${BENCH_RUN_DATE:-$(date +%F)}
 TIMEOUT=${BENCH_JOB_TIMEOUT:-21600}
-RESET=${BENCH_RESET:-redeploy}
+RESET=${BENCH_RESET:-pods}
 [[ $RESET =~ ^(redeploy|pods|none|always)$ ]] || die "BENCH_RESET must be redeploy, pods, none or always, got '$RESET'"
 DOWNLOADER=${DOWNLOADER_IMAGE:-gcr.io/google.com/cloudsdktool/google-cloud-cli:slim}
 SLUG=$(basename "$MODEL_NAME" | tr '[:upper:]' '[:lower:]')
@@ -126,8 +127,8 @@ RUNS=()
 if [[ -n $SUITE ]]; then
   sizing
   yq -o=json "$JOBS_DIR/suite.yaml" > "$SUITE"
-  SET=${SET:-pricing}
-  REPEATS=${BENCH_REPEATS:-$([[ $SET == pricing && ${#NAMED[@]} == 0 ]] && echo 3 || echo 1)}
+  SET=${SET:-price}
+  REPEATS=${BENCH_REPEATS:-$( ((${#NAMED[@]})) && echo 1 || echo 3)}    # lib/bench.py applies it to the sets under repeat
   files=$(cd "$JOBS_DIR" && ls ./*.yaml | sed -E 's|^\./||; s|\.yaml$||' | grep -vx suite | tr '\n' ' ')
   plan=$(python3 lib/bench.py plan --suite "$SUITE" --files "$files" --set "$SET" --repeats "$REPEATS" \
            ${NAMED[@]+"${NAMED[@]}"}) || exit 1

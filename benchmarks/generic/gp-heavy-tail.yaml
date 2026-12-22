@@ -68,7 +68,7 @@ data:
       num_workers: 8
       worker_max_concurrency: ${{ max(100, ceil(max_stage_requests / 16)) }}   # 8 workers hold >= 90 s of the top rate in flight
       request_timeout: 840            # gateway timeoutSec 900 - 60
-      base_seed: 42
+      base_seed: ${{ seed }}
 
     metrics:                          # server-side metrics per stage, from Google Cloud Managed Prometheus
       type: prometheus

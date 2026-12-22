@@ -343,24 +343,35 @@ B=$(BENCH_BUCKET=b INFERENCE_PERF_IMAGE=example.test/ip BENCH_RUN_DATE=2000-01-0
     ./run-benchmarks.sh profiles/qwen3.6-35b-a3b-tiered-g4-384-gke.yaml selftest ../benchmarks/generic --dry-run 2>&1) ||
   fail bench "run-benchmarks.sh --dry-run failed: $B"
 D=.build/bench/qwen3-6-35b-a3b-tiered-g4-384-vllm/selftest/2000-01-01
-[[ $(ls "$D"/*.yaml | wc -l) -eq 56 ]] || fail bench "expected 56 job files (26 + 2 x 15 repeats), got $(ls "$D"/*.yaml | wc -l)"
+[[ $(ls "$D"/*.yaml | wc -l) -eq 12 ]] || fail bench "expected 12 job files (the price set, 4 jobs x 3 passes), got $(ls "$D"/*.yaml | wc -l)"
+for more in "--set weights" "prefix-hit-50-hbm gp-shared-prefix"; do
+  # shellcheck disable=SC2086
+  B=$(BENCH_BUCKET=b INFERENCE_PERF_IMAGE=example.test/ip BENCH_RUN_DATE=2000-01-01 BENCH_CHAT_RATE=75 \
+      ./run-benchmarks.sh profiles/qwen3.6-35b-a3b-tiered-g4-384-gke.yaml selftest ../benchmarks/generic --dry-run $more 2>&1) ||
+    fail bench "run-benchmarks.sh --dry-run $more failed: $B"
+done
+[[ $(ls "$D"/*.yaml | wc -l) -eq 32 ]] || fail bench "expected 32 job files (12 + the weights set, 18 + 2 named), got $(ls "$D"/*.yaml | wc -l)"
 for f in "$D"/*.yaml; do yq -e 'true' "$f" >/dev/null 2>&1 || fail bench "not valid YAML: $f"; done
 grep -q 'num_groups: 128 ' "$D/prefix-hit-50-hbm.r1.yaml" && grep -q 'num_groups: 4096 ' "$D/prefix-hit-50-cpu.r1.yaml" &&
-  grep -q 'num_groups: 256 ' "$D/gp-shared-prefix.r1.yaml" && [[ -f $D/shape-49152x2048.r3.yaml ]] ||
-  fail bench "Qwen sizes changed (prefix groups 128 / 4096, shared-prefix groups 256, shape-49152x2048)"
+  grep -q 'num_groups: 256 ' "$D/gp-shared-prefix.r1.yaml" && [[ -f $D/shape-49152x1024.r1.yaml && ! -f $D/shape-49152x1024.r2.yaml ]] ||
+  fail bench "Qwen sizes changed (prefix groups 128 / 4096, shared-prefix groups 256, shape-49152x1024 once)"
+# every run sends its own prompts: no fixed seed outside agentic-replay (same sessions whatever the seed)
+! grep -lE '^[[:space:]]*(base_)?seed:[[:space:]]*[0-9]' ../benchmarks/generic/*.yaml | grep -v agentic-replay ||
+  fail bench "a generic job has a fixed seed: write \${{ seed }}"
+[[ $(grep -h 'base_seed:' "$D"/gp-chat.r[123].yaml | sort -u | wc -l) -eq 3 ]] || fail bench "the three gp-chat passes share a seed"
 ! BENCH_BUCKET=b INFERENCE_PERF_IMAGE=x BENCH_CHAT_RATE=75 ./run-benchmarks.sh profiles/pd-gke.yaml selftest ../benchmarks/generic --dry-run >/dev/null 2>&1 ||
   fail bench "P/D profile accepted"
 # --status: a finished run, a failed one, one whose script died, the rest pending
-touch "$D/shape-49152x2048.r1.done"
-printf '2000-01-01T00:00:00\tshape-49152x2048\tr1\tdone\t10s\n2000-01-01T00:01:00\tshape-49152x2048\tr2\tfailed\t20s\n' > "$D/summary.tsv"
+touch "$D/gp-chat.r1.done"
+printf '2000-01-01T00:00:00\tgp-chat\tr1\tdone\t10s\n2000-01-01T00:01:00\tgp-chat\tr2\tfailed\t20s\n' > "$D/summary.tsv"
 (:) & wait $!                                                         # $! is now the pid of a dead process, as after a killed run
-printf 'shape-49152x2048\tr3\t%s\t2000-01-01T00:02:00\n' "$!" > "$D/running"
+printf 'gp-chat\tr3\t%s\t2000-01-01T00:02:00\n' "$!" > "$D/running"
 S=$(BENCH_BUCKET=b INFERENCE_PERF_IMAGE=example.test/ip BENCH_RUN_DATE=2000-01-01 BENCH_CHAT_RATE=75 \
     ./run-benchmarks.sh profiles/qwen3.6-35b-a3b-tiered-g4-384-gke.yaml selftest ../benchmarks/generic --status 2>/dev/null) ||
   fail bench "run-benchmarks.sh --status failed"
 S=$(tr -s ' ' <<<"$S")
-[[ $S == *"shape-49152x2048 r1 done 10s"* && $S == *"shape-49152x2048 r2 failed 20s"* && $S == *"shape-49152x2048 r3 interrupted - 2000-01-01T00:02:00"* &&
-   $(grep -c ' pending ' <<<"$S") -eq 53 ]] || fail bench "--status: wrong states: $S"
+[[ $S == *"gp-chat r1 done 10s"* && $S == *"gp-chat r2 failed 20s"* && $S == *"gp-chat r3 interrupted - 2000-01-01T00:02:00"* &&
+   $(grep -c ' pending ' <<<"$S") -eq 9 ]] || fail bench "--status: wrong states: $S"
 rm -rf .build/bench/*/selftest; rmdir .build/bench/* .build/bench 2>/dev/null || true
 echo "ok  benchmark sizing, dry run and --status"
 echo "all checks passed"

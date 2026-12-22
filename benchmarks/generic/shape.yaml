@@ -3,7 +3,7 @@
 #
 # One cell of the grid: every request has exactly ${{ input }} input and ${{ output }} output tokens, no prefix reuse.
 #   This file is the template for every cell. suite.yaml lists the grid: inputs are fractions of the context
-#   length (1/128 to 3/4), outputs 128 to 2,048. run-benchmarks.sh makes a job shape-<input>x<output> per cell.
+#   length (1/128 to 3/4), outputs 128 to 2,048 (the fit stops at 1,024). run-benchmarks.sh makes a job shape-<input>x<output> per cell.
 #   Run by default: 12 corner and edge cells (the fit) and 3 interior cells (a check that cost is linear).
 #   Fit: GPU-s/request = gpus / completed req/s at the knee = a x input + b x output + g; w = b / a.
 # Deployment: the profile being priced. The x-slo-* headers stay at the values of the four priced workloads so the router
@@ -15,9 +15,9 @@
 #   Workers are seeded base_seed + worker id. Every cell and every repeat gets its own base_seed, so no
 #   run sends a prompt an earlier run sent, and cells can run back to back without a cache reset.
 #
-# Load: 0.2 req/s, then 0.5 to 1.4 times the rate the capacity model predicts for this cell. Stages are
-#   300 s when the output is 1,024 tokens or more. If stage 1 already misses the SLO or the last stage
-#   still meets it, rerun the cell with another BENCH_CHAT_RATE.
+# Load: 0.2 req/s, then 0.5 to 1.4 times the rate the capacity model predicts for this cell. A stage lasts
+#   five replies of this cell end to end, 180 s at least (lib/bench.py shape_vars). If stage 1 already misses
+#   the SLO or the last stage still meets it, rerun the cell with another BENCH_CHAT_RATE.
 #
 # Record per run: draft acceptance from vLLM's spec-decode counters (accepted / draft tokens; check the
 #   names on /metrics), next to the acceptance of gp-multiturn and agentic-replay.
