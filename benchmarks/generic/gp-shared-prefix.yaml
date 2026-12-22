@@ -1,8 +1,9 @@
 # General-purpose multi-tenant load (inference-perf v0.7.1): many apps, each with its own system prompt.
 # This is the workload where the EPP's prefix affinity should show.
 #
-# System prompts of 6,000 tokens (a quarter of the context if that is less). Their number is the next
-#   power of two above 1.5 x one pod's GPU KV tokens / 6,000: more than one pod's cache can hold.
+# System prompts of 10,000 tokens (most apps carry 8,000 to 10,000; a quarter of the context if that is less).
+#   Their number is the next power of two above 1.5 x one pod's GPU KV tokens / 10,000: more than one pod's
+#   cache can hold.
 #   No EPP: every pod sees every prompt -> constant eviction, low hit rate.
 #   EPP:    each prompt sticks to a pod, 1/pods of them each -> fits, hit rate near 100%.
 #   With a CPU tier the tier catches what the GPU evicts, so the no-EPP arm loses less: read
@@ -10,8 +11,8 @@
 #   Prompts are built once and the index restarts at 0 every stage (inference-perf 0.7.1), so each
 #   stage re-sends the previous stages' prompts first. Within a stage none repeat while
 #   num_groups x num_prompts_per_group >= the largest stage. A repeat can also hit
-#   on its ~300-token question, a small extra on top of the 6k prefix; it favours the EPP arm slightly.
-# Per request: 6,000 shared + question lognormal mean 300 (20-2,000) in, lognormal mean 300 (10-1,024) out.
+#   on its ~300-token question, a small extra on top of the 10k prefix; it favours the EPP arm slightly.
+# Per request: 10,000 shared + question lognormal mean 300 (20-2,000) in, lognormal mean 300 (10-1,024) out.
 # Open loop (Poisson). Stages: 0.2 req/s, then 0.5 to 1.4 times the predicted rate with half of the
 #   prompt cached, a middle between the two arms.
 #

@@ -84,7 +84,7 @@ def derive(inp):
     cap["prefix_groups_hbm"] = inp["pods"] * pow2_floor(inp["kv_tokens"] / (8 * REQUEST_TOKENS))
     cap["prefix_groups_cpu"] = (inp["pods"] * pow2_floor((inp["kv_tokens"] + cap["cpu_tokens"] / 2) / REQUEST_TOKENS)
                                 if cap["cpu_tokens"] else 0)
-    cap["shared_prefix_len"] = min(6000, inp["ctx"] // 4)
+    cap["shared_prefix_len"] = min(10000, inp["ctx"] // 4)         # an app's system prompt: gp-shared-prefix, gp-multiturn
     cap["shared_prefix_groups"] = pow2_ceil(1.5 * inp["kv_tokens"] / cap["shared_prefix_len"])
     return cap
 
@@ -470,7 +470,7 @@ def self_check():
     qwen_env = {"B_CTX": "65536", "B_PODS": "8", "B_KV_TOKENS": "841183", "B_KV_BYTES": "35511",
                 "B_CPU_BYTES": "107374182400", "B_CHAT_RATE": "75"}
     qwen = read_inputs(qwen_env)
-    assert (qwen["prefix_groups_hbm"], qwen["prefix_groups_cpu"], qwen["shared_prefix_groups"]) == (128, 4096, 256), qwen
+    assert (qwen["prefix_groups_hbm"], qwen["prefix_groups_cpu"], qwen["shared_prefix_groups"]) == (128, 4096, 128), qwen
     assert qwen["cpu_tokens"] == 3023687, qwen["cpu_tokens"]
     suite = {"shape": {"fit": [[f, o] for f in ("1/128", "1/16", "1/4", "3/4") for o in (128, 512, 1024)],
                        "check": [["1/32", 1024], ["1/8", 2048], ["3/8", 256]]},
@@ -512,7 +512,7 @@ def self_check():
     assert users == sorted(users) and len(users) == 7 and near(users[4], 75 * 6 + 75 * 2700 / 2590 * 9, 0.02), users
     # no measured rate: sizes still fill in, a stage rule names what to do
     no_rate = read_inputs({k: v for k, v in qwen_env.items() if k != "B_CHAT_RATE"})
-    assert render("a: ${{ min(8000, ctx // 2) }}", no_rate, {}) == "a: 8000"
+    assert render("a: ${{ min(10000, ctx // 2) }}", no_rate, {}) == "a: 10000"
     try:
         render("${{ rate_stages(1500, 300) }}", no_rate, {}); raise AssertionError("no rate")
     except Refuse as e:

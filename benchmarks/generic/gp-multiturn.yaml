@@ -1,15 +1,17 @@
 # General-purpose multi-turn chat (inference-perf v0.7.1): users holding conversations with think time.
 # Each turn resends the whole history, so the turn's prefix is cached on whichever pod served the last turn.
 #
-# Per conversation: 2,000-token shared system prompt + 0-1,000 per user; 2-20 turns (mean 6); per turn
+# Per conversation: 10,000-token shared system prompt (most apps carry 8,000 to 10,000; a quarter of the
+#   context if that is less) + 0-1,000 per user; 2-20 turns (mean 6); per turn
 #   user input lognormal mean 200, reply lognormal mean 400; 3-15 s of user think time between turns.
 # The EPP should keep a conversation on its pod (prefix affinity on the growing history). Without it,
 #   7 of 8 turns land on a pod that never saw the conversation and re-read the whole history.
 # Load is concurrent users (conversation slots), not req/s: replay holds one slot per conversation.
 #   One turn cycle ~ reply (~10 s at 400 tokens) + think (~9 s) ~ 19 s, so req/s ~ users / 19.
-# Context: 3,000 + up to 20 x (2,000 + 1,024) = 63,480. On a smaller --max-model-len the client drops the
-#   oldest turns to fit (max_model_len), which breaks that conversation's prefix like a real client would.
-# Stages: 0.1 to 1.5 times the users the capacity model predicts (mean context 4,500, 600 new tokens and
+# Context: 11,000 + up to 20 x (2,000 + 1,024) = 71,480, reached only by the longest conversations (the mean
+#   is about 12,500). Past --max-model-len the client drops the oldest turns to fit (max_model_len), which
+#   breaks that conversation's prefix like a real client would.
+# Stages: 0.1 to 1.5 times the users the capacity model predicts (mean context system prompt + 2,500, 600 new tokens and
 #   400 output per turn, 9 s think time).
 #
 # Arms (same pods and vLLM args; only base_url and the <arm> in the GCS path change):
@@ -53,7 +55,7 @@ data:
         max_model_len: ${{ ctx }}          # = vLLM --max-model-len, so the client trims instead of getting a 400
         num_conversations: ${{ ceil(max_stage_requests / 6) + max_level }}   # pool resets each stage: >= the largest
                                       # stage's conversations (requests / ~6 turns + slots), else a reused one replays its first turn
-        shared_system_prompt_len: 2000
+        shared_system_prompt_len: ${{ shared_prefix_len }}   # the app's system prompt: 10,000 tokens, a quarter of the context if that is less
         dynamic_system_prompt_len:    # per-user part (profile, retrieved notes)
           type: uniform
           min: 0
@@ -83,7 +85,7 @@ data:
 
     load:
       type: concurrent
-      stages: ${{ user_stages(ctx_in=4500, new_in=600, output=400, think=9, per_user=20) }}   # active users; 20 requests per user: ~3 conversations per slot
+      stages: ${{ user_stages(ctx_in=shared_prefix_len + 2500, new_in=600, output=400, think=9, per_user=20) }}   # active users; 20 requests per user: ~3 conversations per slot
       num_workers: 8
       worker_max_concurrency: ${{ ceil(1.5 * max_level / 8) }}     # 8 workers x this >= 1.5 x the most users
       request_timeout: 840            # gateway timeoutSec 900 - 60

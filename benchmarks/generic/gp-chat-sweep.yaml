@@ -55,7 +55,7 @@ data:
       input_distribution:
         type: lognormal
         min: 50
-        max: ${{ min(8000, ctx // 2) }}
+        max: ${{ min(10000, ctx // 2) }}
         mean: 1500
         std_dev: 1500
         total_count: 40000            # length table; index restarts each stage, so >= largest stage (rate x 180 s)
