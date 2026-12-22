@@ -24,6 +24,7 @@ RATE_LADDER = (0.5, 0.7, 0.85, 1.0, 1.15, 1.4)
 USER_LADDER = (0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5)
 SESSION_LADDER = (0.25, 0.5, 0.75, 1.0, 1.25)
 RULE = re.compile(r"\$\{\{(.+?)\}\}")
+MIN_OK = 30                    # answered requests a stage needs before its p90 is read: under that it is noise
 
 # input -> (environment variable, what to do when it is missing; None = optional)
 INPUTS = {
@@ -264,27 +265,45 @@ def render(text, cap, job_vars, where="<template>"):
 # ---- knee ---------------------------------------------------------------------------------------------------
 def knee(folder, ttft_max=3.0, tpot_max=0.5):
     """Prints each stage of an inference-perf report folder against the Standard tier's limits (p90 TTFT <= 3 s,
-    p90 TPOT <= 500 ms, failures <= 1%, the rate asked for reached), and the last stage that meets them."""
+    p90 TPOT <= 500 ms, failures <= 1%, the rate asked for reached, at least MIN_OK answers). The knee is the last
+    stage that passes before the first one that does not; the rate printed lies between those two stages, where
+    the first limit is crossed on a straight line between them."""
     import glob
     num = lambda f: int(re.findall(r"stage_(\d+)_", f)[-1])
     files = sorted(glob.glob(os.path.join(folder, "stage_*_lifecycle_metrics.json")), key=num)
     if not files:
         raise Refuse(f"no stage_*_lifecycle_metrics.json in {folder}: copy the report folder of the run there first")
-    best = None
+    rows = []
     print("%-6s %8s %8s %7s %9s %9s %8s" % ("stage", "asked", "got", "failed", "p90 TTFT", "p90 TPOT", "mean s"))
     for f in files:
         d = json.load(open(f))
         s, lat, ok, bad = d["load_summary"], d["successes"]["latency"], d["successes"]["count"], d["failures"]["count"]
         ttft, tpot, e2e = lat["time_to_first_token"]["p90"], lat["time_per_output_token"]["p90"], lat["request_latency"]["mean"]
-        good = (ttft <= ttft_max and tpot <= tpot_max and bad <= 0.01 * (ok + bad)
-                and s["achieved_rate"] >= 0.95 * s["requested_rate"])
-        if good:
-            best = (s["requested_rate"], e2e)
-        print("%-6d %8.1f %8.1f %7d %9.2f %9.3f %8.1f  %s" % (num(f), s["requested_rate"], s["achieved_rate"], bad,
-                                                            ttft, tpot, e2e, "ok" if good else "over"))
-    print("BENCH_CHAT_RATE=%.3g\nBENCH_CHAT_E2E=%.2g" % best if best else "no stage met the limits")
-    if best and best[0] == json.load(open(files[-1]))["load_summary"]["requested_rate"]:
+        asked, got = s["requested_rate"], s["achieved_rate"]
+        # each limit as a ratio: over 1 = broken
+        used = (ttft / ttft_max, tpot / tpot_max, bad / (0.01 * (ok + bad) or 1), 0.95 * asked / got if got else math.inf)
+        mark = "few" if ok < MIN_OK else "ok" if max(used) <= 1 else "over"
+        rows.append((asked, e2e, used, mark))
+        print("%-6d %8.1f %8.1f %7d %9.2f %9.3f %8.1f  %s" % (num(f), asked, got, bad, ttft, tpot, e2e, mark))
+    best = after = None
+    for r in sorted(rows):
+        if r[3] == "ok":
+            best = r
+        elif best:                     # a stage that passes after one that did not is not the knee: stop here
+            after = r
+            break
+    if not best:
+        return print("no stage met the limits")
+    rate = best[0]
+    if after and after[3] == "over":
+        # Latency bends upward near the knee, so the straight line crosses the limit before the deployment does:
+        # the rate is on the low side of the real knee, never above it.
+        rate += (after[0] - best[0]) * min((1 - a) / (b - a) for a, b in zip(best[2], after[2]) if b > 1)
+        print(f"the knee is between {best[0]:.3g} and {after[0]:.3g} req/s: {rate:.3g} is where the first limit is "
+              f"crossed on a straight line between the two stages", file=sys.stderr)
+    elif not after:
         print("the last stage still meets the limits: the real knee is higher than this", file=sys.stderr)
+    print("BENCH_CHAT_RATE=%.3g\nBENCH_CHAT_E2E=%.2g" % (rate, best[1]))
 
 
 # ---- command line ---------------------------------------------------------------------------------------------
@@ -407,6 +426,25 @@ def self_check():
             read_inputs({k: v for k, v in qwen_env.items() if k != var}); raise AssertionError(var)
         except Refuse as e:
             assert "profile" in str(e), e
+    import contextlib, io, tempfile
+
+    def knee_of(*stages):              # (rate asked, rate reached, answered, failed, p90 TTFT), TPOT always fine
+        with tempfile.TemporaryDirectory() as d:
+            for n, (asked, got, ok, bad, ttft) in enumerate(stages):
+                lat = {"time_to_first_token": {"p90": ttft}, "time_per_output_token": {"p90": 0.1}, "request_latency": {"mean": 5}}
+                with open(f"{d}/stage_{n}_lifecycle_metrics.json", "w") as f:
+                    json.dump({"load_summary": {"requested_rate": asked, "achieved_rate": got}, "failures": {"count": bad},
+                               "successes": {"count": ok, "latency": lat}}, f)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                knee(d)
+            return out.getvalue()
+    # 20 passes, 30 breaks TTFT (2 s -> 4 s, limit 3 s: halfway), the pass at 40 comes after a failure: not counted
+    assert "BENCH_CHAT_RATE=25\n" in knee_of((10, 10, 500, 0, 1), (20, 20, 500, 0, 2), (30, 30, 500, 0, 4), (40, 40, 500, 0, 1))
+    assert "BENCH_CHAT_RATE=20\n" in knee_of((10, 10, 500, 0, 1), (20, 20, 500, 0, 2))             # last stage passes
+    assert "BENCH_CHAT_RATE=10\n" in knee_of((10, 10, 500, 0, 1), (20, 0, 500, 0, 1))              # nothing sent: no line to draw
+    assert "BENCH_CHAT_RATE=10.5\n" in knee_of((10, 10, 500, 0, 1), (20, 20, 400, 100, 1), (30, 30, 500, 0, 1))  # 0% -> 20% failed, limit 1%
+    assert "no stage met the limits" in knee_of((10, 10, MIN_OK - 1, 0, 1), (20, 20, 500, 0, 9))  # too few answers
     print("bench.py self-check ok")
 
 
