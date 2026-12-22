@@ -78,6 +78,16 @@ data:
       request_timeout: 840            # gateway timeoutSec 900 - 60
       base_seed: 42
 
+    metrics:                          # server-side metrics per stage, from Google Cloud Managed Prometheus
+      type: prometheus
+      prometheus:
+        google_managed: true
+        scrape_interval: 15           # = the vLLM PodMonitoring interval
+        filters:                      # only this deployment's vLLM pods
+          - 'namespace="<namespace>"'
+          - 'pod=~"<deployment-name>-.*"'
+                                      # The Job's service account needs roles/monitoring.viewer on the project.
+
     report:
       request_lifecycle:
         summary: true
