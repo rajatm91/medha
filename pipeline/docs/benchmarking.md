@@ -29,7 +29,9 @@ and every other run is scaled from that measurement.
 The rules behind it:
 
 - **Limits.** A stage passes when p90 TTFT <= 3 s, p90 TPOT <= 500 ms (the Standard tier), failures <= 1%, and
-  the rate reached is at least 95% of the rate asked for. The knee is the last stage that passes.
+  the rate reached is at least 95% of the rate asked for. A stage with fewer than 30 answered requests is not
+  judged. The knee is the last stage that passes before the first one that does not: a stage that passes
+  after a failing one does not count.
 - **Open and closed loop.** Rate jobs (`gp-chat`, `gp-heavy-tail`, `gp-shared-prefix`, prefix-hit, shape) send at
   a fixed rate whatever the answer time, so a slow deployment shows as a queue. User jobs (`gp-multiturn`,
   `agentic-replay`, `voicebot-replay`) keep a fixed number of users, each waiting for its answer.
@@ -172,9 +174,12 @@ python3 lib/bench.py knee /tmp/sweep/<timestamp>
 ```
 
 It lists every stage (rate asked for, rate reached, failures, p90 TTFT, p90 TPOT, mean request seconds) and
-marks the ones within the Standard tier's limits. The last such stage is the knee: it prints
-`BENCH_CHAT_RATE` and `BENCH_CHAT_E2E` for it. Put both in the env file. If the last stage of the sweep still
-meets the limits, the real knee is higher: the script says so, and the printed rate is a safe low start.
+marks the ones within the Standard tier's limits (`ok`), over them (`over`) or with too few answers to judge
+(`few`). The knee is the last `ok` stage before the first stage that is not. The `BENCH_CHAT_RATE` it prints lies
+between those two stages: the rate at which the first limit is crossed on a straight line between them. Latency
+bends upward near the knee, so that rate is on the low side of the real one. `BENCH_CHAT_E2E` is the knee
+stage's. Put both in the env file. If the last stage of the sweep still meets the limits, the real knee is
+higher: the script says so, and the printed rate is a safe low start.
 
 5. Look at the numbers without a cluster:
 
