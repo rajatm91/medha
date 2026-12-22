@@ -1,6 +1,11 @@
 # Saturation probe for the general-purpose workloads (inference-perf v0.7.1): gp-chat.yaml traffic, but
 # inference-perf picks the load stages itself. Run once per deployment, before the other jobs; never
 # compare strategies with it (each run picks different rates).
+# Prompts are real text (data.type synthetic: a slice of the built-in 5 MB Shakespeare corpus from a random
+#   offset, cut to the sampled token count), not random tokens: the profile runs speculative decoding, and
+#   random tokens accept far fewer drafts, which lowers the knee and raises the price. Two requests share a
+#   prefix only when they draw the same offset out of about a million: expect a cached share of a few percent
+#   at most, and check it in the report (prompt_tokens.cached / total).
 #
 # How the sweep works (inference-perf load_generator.py):
 #   1. Probe: sends num_requests (2,000) in 5 s, then for up to timeout (60 s) samples every 0.5 s how fast
@@ -46,7 +51,7 @@ data:
       pretrained_model_name_or_path: /data/tokenizer
 
     data:
-      type: random
+      type: synthetic                 # real text from the built-in corpus, cut to the sampled length
       input_distribution:
         type: lognormal
         min: 50

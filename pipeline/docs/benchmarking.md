@@ -361,6 +361,12 @@ the deployment is saturated at that stage, and its latencies describe a queue, n
 - The knee is inside the stages: the first stage meets the limits, the last does not. Else rerun with
   another `BENCH_CHAT_RATE`.
 - The failure rate of the stages up to the knee is near zero.
+- `gp-chat`, `gp-chat-sweep` and `gp-heavy-tail` send real text from one corpus (since 2026-12-22; random tokens
+  before). Their cached share (`prompt_tokens.cached / total` in the stage report) stays at a few percent at
+  most. A `BENCH_CHAT_RATE` measured with random tokens is too low for them: run `gp-chat-sweep` again.
+- Draft acceptance (vLLM's spec-decode counters, accepted / draft tokens) of `gp-chat` is close to that of
+  `gp-multiturn` and `agentic-replay`. If it is far lower, its prompts still suit the draft model badly and its
+  knee is too low.
 - Prefix-hit runs: read the real cached share from `cached_tokens / prompt_tokens`, not the target.
   `vllm:external_prefix_cache_hits` is about zero in the `hbm` runs and well above zero in the `cpu` runs.
 - The three check cells land near the plane fitted through the twelve fit cells (`bench.py fit` prints how far

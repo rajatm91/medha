@@ -1,7 +1,12 @@
 # General-purpose chat load (inference-perf v0.7.1), for the EPP vs no-EPP comparison. Control workload.
 #
-# Unique random prompts, chat-like lengths: input lognormal mean 1,500 (50-8,000), output lognormal
-#   mean 300 (10-1,024). Every request draws fresh random tokens, so prompts never repeat and nothing hits the prefix cache.
+# Unique prompts, chat-like lengths: input lognormal mean 1,500 (50-8,000), output lognormal
+#   mean 300 (10-1,024). Every request draws its own text, so almost nothing hits the prefix cache.
+#   Prompts are real text (data.type synthetic: a slice of the built-in 5 MB Shakespeare corpus from a random
+#   offset, cut to the sampled token count), not random tokens: the profile runs speculative decoding, and
+#   random tokens accept far fewer drafts, which lowers the knee and raises the price. Two requests share a
+#   prefix only when they draw the same offset out of about a million: expect a cached share of a few percent
+#   at most, and check it in the report (prompt_tokens.cached / total).
 #   The EPP can only win here by balancing load (queue / KV usage), not by prefix affinity, so expect
 #   a small gap to the no-EPP arm. A big gap here means load balancing, not prefix routing, is the win.
 # Open loop (Poisson): arrivals do not slow down when the server does, so queueing shows up in TTFT.
@@ -44,7 +49,7 @@ data:
       pretrained_model_name_or_path: /data/tokenizer
 
     data:
-      type: random
+      type: synthetic                 # real text from the built-in corpus, cut to the sampled length
       input_distribution:
         type: lognormal
         min: 50
