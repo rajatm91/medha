@@ -5,41 +5,47 @@ shape:
   inputs: [1/128, 1/64, 1/32, 1/16, 1/8, 1/4, 3/8, 3/4]
   outputs: [128, 256, 512, 1024, 1536, 2048]
   # Run by default. Any other cell: name it, e.g. shape-1024x256.
+  # The fit stops at 1,024 output tokens: a longer reply outlasts most of a stage, so its figures describe the
+  # ramp-up and the drain, not a steady load. One 2,048 cell stays as a check, with stages sized to its reply.
   fit:                    # corners and edges: these carry the fit of the output-token weight w
     - [1/128, 128]
     - [1/128, 512]
-    - [1/128, 2048]
+    - [1/128, 1024]
     - [1/16, 128]
     - [1/16, 512]
-    - [1/16, 2048]
+    - [1/16, 1024]
     - [1/4, 128]
     - [1/4, 512]
-    - [1/4, 2048]
+    - [1/4, 1024]
     - [3/4, 128]
     - [3/4, 512]
-    - [3/4, 2048]
+    - [3/4, 1024]
   check:                  # interior: test that cost is linear in input and output
     - [1/32, 1024]
-    - [1/8, 1536]
+    - [1/8, 2048]
     - [3/8, 256]
 
 sets:
-  # pricing: the deployment a model is priced on. "prefix-hit" = every prefix-hit-*.yaml, "shape" = fit + check.
-  pricing: [gp-chat, gp-heavy-tail, gp-multiturn, gp-shared-prefix, agentic-replay, voicebot-replay, prefix-hit, shape]
-  # compare: the same workloads on another strategy of the model (with or without the router, a new strategy).
+  # price (the default): the four workloads of the traffic mix, on the deployment a model is priced on. Their
+  # knees set the price level: the blended price is cost per hour / tokens per second of the mix, whatever w and c.
+  price: [gp-chat, gp-heavy-tail, gp-multiturn, agentic-replay]
+  # weights: how that level is split over input, cached input and output. w from the shape cells ("shape" =
+  # fit + check), c from the 0% and CPU-tier prefix-hit runs. Once per model; until then w = 4 and c = 0.1.
+  weights: [shape, prefix-hit-0-none, prefix-hit-50-cpu, prefix-hit-90-cpu]
+  # compare: the workloads on another strategy of the model (with or without the router, a new strategy).
   compare: [gp-chat, gp-heavy-tail, gp-multiturn, gp-shared-prefix, agentic-replay, voicebot-replay]
+# In no set, run by name: gp-chat-sweep, prefix-hit-50-hbm, prefix-hit-90-hbm, any other shape cell.
 
-# Jobs that measure caching, or that a warm cache would flatter: the deployment is reset before each.
-# The others send prompts nothing else sends and run back to back.
-cold: [gp-multiturn, gp-shared-prefix, agentic-replay, voicebot-replay, prefix-hit]
+# The deployment is reset before each of these. Every other job gets its own seed per run (${{ seed }}), so it
+# sends prompts no earlier run sent and runs back to back. agentic-replay replays the same recorded sessions
+# whatever the seed; the prefix-hit runs measure the cache itself and start from an empty one.
+cold: [agentic-replay, prefix-hit]
 
 # Jobs with fixed lengths that a short context cannot hold: left out below this --max-model-len.
 min_context:
   voicebot-replay: 32768      # 13,500-token system prompt plus the call history
   prefix-hit: 8192            # 4,000 in + 256 out
 
-# What sets the price, run BENCH_REPEATS times (default 3) in a pricing run: w from the fit cells,
-# c from the 0% and CPU-tier prefix-hit runs. Everything else runs once.
-repeat:
-  shape: fit
-  jobs: [prefix-hit-0-none, prefix-hit-50-cpu, prefix-hit-90-cpu]
+# Sets run BENCH_REPEATS times (default 3), one whole pass after the other; take the median knee of each job.
+# Every other set runs once.
+repeat: [price]

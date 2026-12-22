@@ -68,7 +68,7 @@ data:
           max: 1024
           mean: 300
           std_dev: 250
-        seed: 42
+        seed: ${{ seed }}
 
     load:
       type: poisson
@@ -76,7 +76,7 @@ data:
       num_workers: 8
       worker_max_concurrency: ${{ max(64, ceil(max_stage_requests / 48)) }}   # 8 workers hold >= 30 s of the top rate in flight
       request_timeout: 840            # gateway timeoutSec 900 - 60
-      base_seed: 42
+      base_seed: ${{ seed }}
 
     metrics:                          # server-side metrics per stage, from Google Cloud Managed Prometheus
       type: prometheus

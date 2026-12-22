@@ -48,7 +48,7 @@ data:
     data:
       type: conversation_replay
       conversation_replay:
-        seed: 42
+        seed: ${{ seed }}
         max_model_len: ${{ ctx }}          # = vLLM --max-model-len. Client drops oldest turns so prompt + max_tokens
                                       # + 200 fits; without it the client never trims (default 225,000).
                                       # Trimming shifts the history and breaks the prefix cache, so keep it
@@ -88,7 +88,7 @@ data:
       num_workers: 8
       worker_max_concurrency: ${{ max(30, ceil(1.5 * max_level / 8)) }}      # 8 workers x this >= 1.5 x the most call slots
       request_timeout: 840            # gateway timeoutSec 900 - 60
-      base_seed: 42
+      base_seed: ${{ seed }}
 
     metrics:                          # server-side metrics per stage, from Google Cloud Managed Prometheus
       type: prometheus
