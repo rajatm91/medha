@@ -4,6 +4,11 @@
 # Input lognormal: max 27/32 of the context, mean 1/16, std 1/8 (65,536 -> 55,296 / 4,096 / 8,192;
 #   32,768 -> 27,648 / 2,048 / 4,096); output lognormal mean 250 (10-1,024). Unique prompts.
 #   BENCH_WORKLOAD_CONTEXT sizes this as for a smaller context.
+#   Prompts are real text (data.type synthetic: a slice of the built-in 5 MB Shakespeare corpus from a random
+#   offset, cut to the sampled token count), not random tokens: the profile runs speculative decoding, and
+#   random tokens accept far fewer drafts, which lowers the knee and raises the price. Two requests share a
+#   prefix only when they draw the same offset out of about a million: expect a cached share of a few percent
+#   at most, and check it in the report (prompt_tokens.cached / total).
 #   Random routing sometimes stacks two or three of the longest prompts on one pod, and every short
 #   request queued behind them misses TTFT. The EPP's token-load scorer sees in-flight tokens and should
 #   steer around that pod: watch p99 TTFT and the spread of vllm:num_requests_waiting across pods.
@@ -46,7 +51,7 @@ data:
       pretrained_model_name_or_path: /data/tokenizer
 
     data:
-      type: random
+      type: synthetic                 # real text from the built-in corpus, cut to the sampled length
       input_distribution:
         type: lognormal
         min: 50
