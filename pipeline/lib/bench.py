@@ -4,6 +4,7 @@
   bench.py plan --suite SUITE.json --files "a b c" [--set price|weights|compare] [--repeats N] [job ...]
   bench.py render --job NAME --vars JSON < template > filled
   bench.py knee REPORT_DIR                       BENCH_CHAT_RATE from the stage reports of a gp-chat-sweep run
+  bench.py fit RESULTS_DIR --gpus N [--check shape-AxB,...]     w and c from the results of the weights set
   bench.py                                       self-check
 Inputs come from B_* environment variables (run-benchmarks.sh sets them).
 
@@ -259,47 +260,167 @@ def render(text, cap, job_vars, where="<template>"):
 
 
 # ---- knee ---------------------------------------------------------------------------------------------------
-def knee(folder, ttft_max=3.0, tpot_max=0.5):
-    """Prints each stage of an inference-perf report folder against the Standard tier's limits (p90 TTFT <= 3 s,
-    p90 TPOT <= 500 ms, failures <= 1%, the rate asked for reached, at least MIN_OK answers). The knee is the last
-    stage that passes before the first one that does not; the rate printed lies between those two stages, where
-    the first limit is crossed on a straight line between them."""
+def read_stages(folder, ttft_max=3.0, tpot_max=0.5):
+    """The stages of an inference-perf report folder against the Standard tier's limits (p90 TTFT <= 3 s,
+    p90 TPOT <= 500 ms, failures <= 1%, the rate asked for reached, at least MIN_OK answers)."""
     import glob
     num = lambda f: int(re.findall(r"stage_(\d+)_", f)[-1])
     files = sorted(glob.glob(os.path.join(folder, "stage_*_lifecycle_metrics.json")), key=num)
     if not files:
         raise Refuse(f"no stage_*_lifecycle_metrics.json in {folder}: copy the report folder of the run there first")
     rows = []
-    print("%-6s %8s %8s %7s %9s %9s %8s" % ("stage", "asked", "got", "failed", "p90 TTFT", "p90 TPOT", "mean s"))
     for f in files:
         d = json.load(open(f))
-        s, lat, ok, bad = d["load_summary"], d["successes"]["latency"], d["successes"]["count"], d["failures"]["count"]
-        ttft, tpot, e2e = lat["time_to_first_token"]["p90"], lat["time_per_output_token"]["p90"], lat["request_latency"]["mean"]
-        asked, got = s["requested_rate"], s["achieved_rate"]
+        s, good, bad = d["load_summary"], d["successes"], d["failures"]["count"]
+        lat, ok, asked, got = good.get("latency") or {}, good["count"], s["requested_rate"], s["achieved_rate"]
+        ttft, tpot = ((lat.get(k) or {}).get("p90") or math.inf for k in ("time_to_first_token", "time_per_output_token"))
         # each limit as a ratio: over 1 = broken
         used = (ttft / ttft_max, tpot / tpot_max, bad / (0.01 * (ok + bad) or 1), 0.95 * asked / got if got else math.inf)
-        mark = "few" if ok < MIN_OK else "ok" if max(used) <= 1 else "over"
-        rows.append((asked, e2e, used, mark))
-        print("%-6d %8.1f %8.1f %7d %9.2f %9.3f %8.1f  %s" % (num(f), asked, got, bad, ttft, tpot, e2e, mark))
+        rows.append({"stage": num(f), "asked": asked, "got": got, "failed": bad, "ttft": ttft, "tpot": tpot, "used": used,
+                     "e2e": (lat.get("request_latency") or {}).get("mean") or 0, "successes": good,
+                     "mark": "few" if ok < MIN_OK else "ok" if max(used) <= 1 else "over"})
+    return rows
+
+
+def find_knee(rows):
+    """-> (req/s at the knee, the knee stage, the stage after it). The knee is the last stage that passes before the
+    first one that does not; the rate lies between those two, where the first limit is crossed on a straight line
+    between them. Latency bends upward near the knee, so that line crosses the limit before the deployment does:
+    the rate is on the low side of the real knee, never above it."""
     best = after = None
-    for r in sorted(rows):
-        if r[3] == "ok":
+    for r in sorted(rows, key=lambda r: r["asked"]):
+        if r["mark"] == "ok":
             best = r
         elif best:                     # a stage that passes after one that did not is not the knee: stop here
             after = r
             break
     if not best:
+        return None, None, None
+    rate = best["asked"]
+    if after and after["mark"] == "over":
+        rate += (after["asked"] - rate) * min((1 - a) / (b - a) for a, b in zip(best["used"], after["used"]) if b > 1)
+    return rate, best, after
+
+
+def knee(folder):
+    """Prints each stage of a report folder against the limits, and the knee as BENCH_CHAT_RATE."""
+    rows = read_stages(folder)
+    print("%-6s %8s %8s %7s %9s %9s %8s" % ("stage", "asked", "got", "failed", "p90 TTFT", "p90 TPOT", "mean s"))
+    for r in rows:
+        print("%-6d %8.1f %8.1f %7d %9.2f %9.3f %8.1f  %s" % tuple(r[k] for k in ("stage", "asked", "got", "failed", "ttft", "tpot", "e2e", "mark")))
+    rate, best, after = find_knee(rows)
+    if not best:
         return print("no stage met the limits")
-    rate = best[0]
-    if after and after[3] == "over":
-        # Latency bends upward near the knee, so the straight line crosses the limit before the deployment does:
-        # the rate is on the low side of the real knee, never above it.
-        rate += (after[0] - best[0]) * min((1 - a) / (b - a) for a, b in zip(best[2], after[2]) if b > 1)
-        print(f"the knee is between {best[0]:.3g} and {after[0]:.3g} req/s: {rate:.3g} is where the first limit is "
-              f"crossed on a straight line between the two stages", file=sys.stderr)
+    if after and after["mark"] == "over":
+        print(f"the knee is between {best['asked']:.3g} and {after['asked']:.3g} req/s: {rate:.3g} is where the first "
+              f"limit is crossed on a straight line between the two stages", file=sys.stderr)
     elif not after:
         print("the last stage still meets the limits: the real knee is higher than this", file=sys.stderr)
-    print("BENCH_CHAT_RATE=%.3g\nBENCH_CHAT_E2E=%.2g" % (rate, best[1]))
+    print("BENCH_CHAT_RATE=%.3g\nBENCH_CHAT_E2E=%.2g" % (rate, best["e2e"]))
+
+
+# ---- fit ------------------------------------------------------------------------------------------------------
+FAR = 0.10                     # a cell this far from the fitted plane is flagged
+
+
+def read_cell(job_dir, gpus):
+    """A job's results folder -> what its knee costs: GPU-s per request, tokens per request, cached share.
+    "why" is set when the knee is not inside the stages: the cell is then left out of the fit."""
+    import glob
+    runs = sorted(d for d in glob.glob(os.path.join(job_dir, "*", "")) if glob.glob(d + "stage_*_lifecycle_metrics.json"))
+    cell = {"job": os.path.basename(job_dir.rstrip("/")), "why": None}
+    if not runs:
+        return dict(cell, why="no report")
+    # shortcut: the latest report only, earlier runs of the job are not read; take the median when cells are repeated
+    rate, best, after = find_knee(read_stages(runs[-1]))
+    if not best:
+        return dict(cell, why="no stage meets the limits")
+    tokens, out = best["successes"]["prompt_tokens"], best["successes"]["output_tokens"]
+    if not tokens.get("total"):
+        return dict(cell, why="no token counts in the report")
+    cell.update(rate=rate, gpu_s=gpus / rate, input=tokens["mean"], output=out["mean"], hit=(tokens.get("cached") or 0) / tokens["total"])
+    return dict(cell, why=None if after else "the last stage still meets the limits")
+
+
+def solve(m, v):
+    """m x = v, by Gaussian elimination with partial pivoting"""
+    n, a = len(v), [row[:] + [v[k]] for k, row in enumerate(m)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(a[r][c]))
+        if abs(a[p][c]) <= 1e-9 * max(abs(row[c]) for row in m):
+            raise Refuse("the cells do not vary enough in input and output to separate the two costs")
+        a[c], a[p] = a[p], a[c]
+        for r in range(n):
+            if r != c:
+                f = a[r][c] / a[c][c]
+                a[r] = [x - f * y for x, y in zip(a[r], a[c])]
+    return [a[k][n] / a[k][k] for k in range(n)]
+
+
+def fit_plane(cells):
+    """GPU-s per request = a x input + b x output + g over the cells, least squares on the relative error, so a
+    cell that costs 100 times another does not count 10,000 times as much."""
+    x = [(c["input"] / c["gpu_s"], c["output"] / c["gpu_s"], 1 / c["gpu_s"]) for c in cells]
+    return solve([[sum(r[i] * r[j] for r in x) for j in range(3)] for i in range(3)], [sum(r[i] for r in x) for i in range(3)])
+
+
+def fit_c(cells, a):
+    """Cells of one request shape at several cached shares -> c. GPU-s per request falls by a x input x (1 - c)
+    for each unit of cached share, so c = 1 + slope / (a x input). None when the shares do not differ."""
+    n, inp, h, y = len(cells), sum(c["input"] for c in cells) / len(cells), [c["hit"] for c in cells], [c["gpu_s"] for c in cells]
+    if any(abs(c["input"] - inp) > 0.05 * inp for c in cells):
+        raise Refuse("the prefix-hit runs do not send the same input length: " + ", ".join(f"{c['job']} {c['input']:.0f}" for c in cells))
+    if n < 2 or max(h) - min(h) < 0.05:
+        return None
+    hm, ym = sum(h) / n, sum(y) / n
+    return 1 + sum((p - hm) * (q - ym) for p, q in zip(h, y)) / sum((p - hm) ** 2 for p in h) / (a * inp)
+
+
+def fit(folder, gpus, check=()):
+    """Prints w and c from a results folder of the weights set (one folder per job, as in the bucket), -> dict"""
+    import glob
+    cells = [read_cell(d, gpus) for d in sorted(glob.glob(os.path.join(folder, "*", ""))) if not os.path.basename(d.rstrip("/")).startswith("_")]
+    shape = sorted((c for c in cells if c["job"].startswith("shape-")), key=lambda c: [int(x) for x in re.findall(r"\d+", c["job"])])
+    for n in check:
+        if n not in {c["job"] for c in shape}:
+            raise Refuse(f"--check {n}: no such folder in {folder}")
+    used = [c for c in shape if not c["why"] and c["job"] not in check]
+    if len(used) < 4:
+        raise Refuse(f"{len(used)} shape cells with a knee inside their stages in {folder}: the fit needs 4 or more")
+    a, b, g = fit_plane(used)
+    print("%-22s %9s %8s %8s %10s  %-5s %s" % ("cell", "req/s", "input", "output", "GPU-s/req", "role", "off the fit"))
+    for c in shape:
+        if "gpu_s" not in c:
+            print("%-22s %s: left out" % (c["job"], c["why"])); continue
+        c["off"] = (a * c["input"] + b * c["output"] + g) / c["gpu_s"] - 1
+        role = "out" if c["why"] else "check" if c["job"] in check else "fit"
+        print("%-22s %9.3g %8.0f %8.0f %10.4g  %-5s %+.1f%%%s" % (c["job"], c["rate"], c["input"], c["output"], c["gpu_s"], role, 100 * c["off"],
+              f"  left out: {c['why']}" if c["why"] else "  FAR" if abs(c["off"]) > FAR else ""))
+    print(f"\nGPU-s per request = a x input + b x output + g:  a = {a:.4g}  b = {b:.4g}  g = {g:.4g}")
+    if a <= 0 or b <= 0:
+        raise Refuse("the fit gives a cost of zero or less per token: these cells do not give a w")
+    res = {"a": a, "b": b, "g": g, "w": b / a, "far": [c["job"] for c in shape if abs(c.get("off", 0)) > FAR and not c["why"]]}
+    print(f"w = {res['w']:.3g}   one output token costs this many uncached input tokens")
+    if res["far"]:
+        print(f"more than {FAR:.0%} off the fit: {', '.join(res['far'])}. Rerun them by name; if they stay off, cost is not "
+              "linear in input and output and one w does not describe the model")
+    hits = [c for c in cells if c["job"].startswith("prefix-hit-") and "gpu_s" in c and not c["why"]]
+    for c in cells:
+        if c["job"].startswith("prefix-hit-") and c not in hits:
+            print(f"{c['job']}: {c['why']}: left out")
+    for tier, label in (("cpu", "c"), ("hbm", "c_hbm")):       # the price list uses the CPU-tier value: many tenants spill
+        runs = [c for c in hits if c["job"].endswith(("-none", "-" + tier))]
+        if not [c for c in runs if c["job"].endswith("-" + tier)]:
+            continue
+        res[label] = fit_c(runs, a)
+        shares = ", ".join(f"{c['job']} {c['hit']:.0%}" for c in runs)
+        if res[label] is None:
+            print(f"{label}: not measured, the cached shares do not differ ({shares}). A share of 0% on every run means "
+                  "vLLM did not report cached tokens (--enable-prompt-tokens-details)")
+        else:
+            print(f"{label} = {res[label]:.3g}   one cached input token, in uncached input tokens ({shares})"
+                  + ("" if 0 < res[label] <= 1 else "   OUTSIDE 0 to 1: do not use it"))
+    return res
 
 
 # ---- command line ---------------------------------------------------------------------------------------------
@@ -324,6 +445,10 @@ def main(argv):
     try:
         if cmd == "knee":
             return knee(rest[0] if rest else ".")
+        if cmd == "fit":
+            if not o.get("gpus", "").isdigit() or int(o["gpus"]) < 1:
+                raise Refuse("fit needs --gpus N: the GPUs of the deployment the cells ran on, all pods together")
+            return fit(rest[0] if rest else ".", int(o["gpus"]), [n for n in o.get("check", "").split(",") if n]) and None
         cap = read_inputs(os.environ)
         if cmd == "plan":
             runs = plan(cap, json.load(open(o["suite"])), o.get("files", "").split(),
@@ -429,23 +554,58 @@ def self_check():
             assert "profile" in str(e), e
     import contextlib, io, tempfile
 
-    def knee_of(*stages):              # (rate asked, rate reached, answered, failed, p90 TTFT), TPOT always fine
+    def report(d, stages, tokens=(1500, 300, 0)):          # stages: (rate asked, rate reached, answered, failed, p90 TTFT)
+        os.makedirs(d)
+        for n, (asked, got, ok, bad, ttft) in enumerate(stages):
+            lat = {"time_to_first_token": {"p90": ttft}, "time_per_output_token": {"p90": 0.1}, "request_latency": {"mean": 5}}
+            good = {"count": ok, "latency": lat, "output_tokens": {"mean": tokens[1]},
+                    "prompt_tokens": {"mean": tokens[0], "total": tokens[0] * ok, "cached": tokens[2] * tokens[0] * ok}}
+            with open(f"{d}/stage_{n}_lifecycle_metrics.json", "w") as f:
+                json.dump({"load_summary": {"requested_rate": asked, "achieved_rate": got}, "failures": {"count": bad}, "successes": good}, f)
+
+    def quiet(fn, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            return fn(*args), out.getvalue()
+
+    def knee_of(*stages):              # TPOT always fine
         with tempfile.TemporaryDirectory() as d:
-            for n, (asked, got, ok, bad, ttft) in enumerate(stages):
-                lat = {"time_to_first_token": {"p90": ttft}, "time_per_output_token": {"p90": 0.1}, "request_latency": {"mean": 5}}
-                with open(f"{d}/stage_{n}_lifecycle_metrics.json", "w") as f:
-                    json.dump({"load_summary": {"requested_rate": asked, "achieved_rate": got}, "failures": {"count": bad},
-                               "successes": {"count": ok, "latency": lat}}, f)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-                knee(d)
-            return out.getvalue()
+            report(d + "/r", stages)
+            return quiet(knee, d + "/r")[1]
     # 20 passes, 30 breaks TTFT (2 s -> 4 s, limit 3 s: halfway), the pass at 40 comes after a failure: not counted
     assert "BENCH_CHAT_RATE=25\n" in knee_of((10, 10, 500, 0, 1), (20, 20, 500, 0, 2), (30, 30, 500, 0, 4), (40, 40, 500, 0, 1))
     assert "BENCH_CHAT_RATE=20\n" in knee_of((10, 10, 500, 0, 1), (20, 20, 500, 0, 2))             # last stage passes
     assert "BENCH_CHAT_RATE=10\n" in knee_of((10, 10, 500, 0, 1), (20, 0, 500, 0, 1))              # nothing sent: no line to draw
     assert "BENCH_CHAT_RATE=10.5\n" in knee_of((10, 10, 500, 0, 1), (20, 20, 400, 100, 1), (30, 30, 500, 0, 1))  # 0% -> 20% failed, limit 1%
     assert "no stage met the limits" in knee_of((10, 10, MIN_OK - 1, 0, 1), (20, 20, 500, 0, 9))  # too few answers
+
+    # fit: cells that cost 2e-5 GPU-s per input token, 8e-5 per output token and 0.02 per request, on 8 GPUs
+    cost = lambda i, o, hit=0.0: 2e-5 * i * (1 - hit) + 0.1 * 2e-5 * i * hit + 8e-5 * o + 0.02
+
+    def results(d, extra=(), last_passes=()):
+        cells = [(f"shape-{i}x{o}", i, o, 0.0, 1) for i in (512, 4096, 16384, 49152) for o in (128, 512, 1024)]
+        cells += [(f"prefix-hit-{n}", 4000, 256, h, 1) for n, h in (("0-none", 0.0), ("50-cpu", 0.5), ("90-cpu", 0.9))] + list(extra)
+        for job, i, o, h, off in cells:
+            r = 8 / (cost(i, o, h) * off)                  # 0.8 r passes with a TTFT of 2 s, 1.2 r breaks it with 4 s: the knee is r
+            report(f"{d}/{job}/20260101-000000", [(0.8 * r, 0.8 * r, 500, 0, 2)] + ([] if job in last_passes else [(1.2 * r, 1.2 * r, 500, 0, 4)]),
+                   (i, o, h))
+        os.makedirs(f"{d}/_run")                           # the runner's own folder: not a job
+    with tempfile.TemporaryDirectory() as d:
+        results(d, extra=[("shape-8192x2048", 8192, 2048, 0.0, 1), ("shape-2048x256", 2048, 256, 0.0, 1.25)], last_passes=["shape-512x128"])
+        res, out = quiet(fit, d, 8, ["shape-8192x2048", "shape-2048x256"])
+        assert near(res["w"], 4, 1e-6) and near(res["c"], 0.1, 1e-6) and near(res["g"], 0.02, 1e-6) and "c_hbm" not in res, res
+        assert res["far"] == ["shape-2048x256"] and "shape-512x128" in out and "left out: the last stage" in out, out
+        try:
+            quiet(fit, d, 8, ["shape-1x1"]); raise AssertionError("unknown check cell")
+        except Refuse as e:
+            assert "shape-1x1" in str(e), e
+    with tempfile.TemporaryDirectory() as d:               # cached tokens not reported: no c, and the output says why
+        results(d, extra=[("prefix-hit-50-hbm", 4000, 256, 0.0, 1)])
+        for job in ("prefix-hit-50-cpu", "prefix-hit-90-cpu"):
+            f = f"{d}/{job}/20260101-000000/stage_0_lifecycle_metrics.json"
+            s = json.load(open(f)); s["successes"]["prompt_tokens"]["cached"] = 0.0; json.dump(s, open(f, "w"))
+        res, out = quiet(fit, d, 8, [])
+        assert res["c"] is None and res["c_hbm"] is None and "--enable-prompt-tokens-details" in out, (res, out)
     print("bench.py self-check ok")
 
 

@@ -25,7 +25,7 @@ and every other run is scaled from that measurement.
 | 5. Run | The four workloads of the traffic mix, three passes, each job at five to seven load levels around its scaled rate | `./run-benchmarks.sh -e <env> <profile> <plan> ../benchmarks/generic` | about 8 h (estimate) |
 | 6. Check | Each job's knee is inside its stages; the three passes agree | "What to check in a result", below | |
 | 7. Price | The price level, from the median knee of each workload, with `w` = 4 and `c` = 0.1 | Outside this script: the token-pricing design | |
-| 8. Weights | Once per model: the shape cells and the prefix-hit runs, then fit `w` and `c` | `./run-benchmarks.sh ... --set weights`; the fit is in the token-pricing design, "Measuring the weights" | about 7 h (estimate) |
+| 8. Weights | Once per model: the shape cells and the prefix-hit runs, then fit `w` and `c` | `./run-benchmarks.sh ... --set weights`, then `python3 lib/bench.py fit <results folder> --gpus <n>` ("Fitting the weights", below) | about 7 h (estimate) |
 
 The rules behind it:
 
@@ -74,9 +74,10 @@ occasional study, run when a new strategy is introduced.
 | `shape-<input>x<output>` (15 by default) | Fixed input and output lengths, no reuse | `w`, the price weight of an output token |
 
 Every job runs stages of rising load. The **knee** of a job is the highest stage that still meets the tier's
-latency limits (Standard: p90 TTFT <= 3 s, p90 TPOT <= 500 ms). Reading the knee and fitting `w` and `c` from
-the results is done afterwards from the inference-perf reports; this script does not do it. The method is in
-`docs/superpowers/specs/2026-12-15-token-pricing-design.md`, "Measuring the weights".
+latency limits (Standard: p90 TTFT <= 3 s, p90 TPOT <= 500 ms). `run-benchmarks.sh` runs the load and stores the
+reports; it does not read them. `lib/bench.py fit` reads the knees of the weights set and fits `w` and `c`
+("Fitting the weights", below). The method is in `docs/superpowers/specs/2026-12-15-token-pricing-design.md`,
+"Measuring the weights".
 
 ### Sizes come from the profile
 
@@ -223,6 +224,42 @@ The weights, once per model, on the same deployment:
 `tiered` is the plan: a label of your choice (lower-case letters, digits, `-`) that names the results folder.
 The script deploys the profile if it is not running and runs the jobs in order.
 
+### Fitting the weights
+
+When the weights set has finished, copy its results and fit. `--gpus` is the number of GPUs of the deployment, all
+pods together. `--check` names the three check cells (the last three `shape-` jobs of the `--dry-run` list): they
+are left out of the fit and compared with it.
+
+```bash
+mkdir -p /tmp/weights
+gcloud storage cp -r 'gs://<BENCH_BUCKET>/inference-perf/<model>/tiered/<run date>/*' /tmp/weights/
+python3 lib/bench.py fit /tmp/weights --gpus 8 --check shape-2048x1024,shape-8192x2048,shape-24576x256
+```
+
+It reads the knee of every `shape-*` and `prefix-hit-*` folder, by the rule of `bench.py knee`, from the latest
+report of each, and prints:
+
+- one line per shape cell: req/s at the knee, tokens per request as measured, GPU-seconds per request
+  (`gpus / req/s`), and how far the cell is from the fit;
+- `a`, `b`, `g` of `GPU-s per request = a x input + b x output + g`, and `w = b / a`. The fit is least squares
+  on the relative error, so the largest cells do not decide it alone;
+- `c` from `prefix-hit-0-none` and the `-cpu` runs: `GPU-s` falls by `a x input x (1 - c)` for each unit of
+  cached share, read from `cached_tokens / prompt_tokens` of each run. `c_hbm`, from the `-hbm` runs, when they
+  were run.
+
+What it leaves out or refuses:
+
+- A cell whose knee is not inside its stages (no stage passes, or the last one still does) is left out of the
+  fit, with the reason. Rerun it with another `BENCH_CHAT_RATE`.
+- A cell more than 10% off the fit is marked `FAR`. Rerun it by name. If it stays off, cost is not linear in
+  input and output, and one `w` does not describe the model.
+- Fewer than four usable cells, or `a` or `b` of zero or less: no `w`.
+- A `c` outside 0 to 1 is printed with a warning: do not use it. If every run shows a cached share of 0%, vLLM
+  did not report cached tokens (`--enable-prompt-tokens-details`) and `c` is not measured.
+
+The draft-acceptance correction of `b` in the token-pricing design is not applied: the shape cells send real
+text.
+
 ### Comparison run
 
 Run the other strategy with the same `BENCH_CHAT_RATE` as the priced one, so both get the same load. Do not
@@ -326,8 +363,8 @@ the deployment is saturated at that stage, and its latencies describe a queue, n
 - The failure rate of the stages up to the knee is near zero.
 - Prefix-hit runs: read the real cached share from `cached_tokens / prompt_tokens`, not the target.
   `vllm:external_prefix_cache_hits` is about zero in the `hbm` runs and well above zero in the `cpu` runs.
-- The three interior shape cells land near the plane fitted through the twelve fit cells. If not, cost is not
-  linear and one `w` does not describe the model.
+- The three check cells land near the plane fitted through the twelve fit cells (`bench.py fit` prints how far
+  each is). If not, cost is not linear and one `w` does not describe the model.
 - The three passes of a workload agree within a few percent at the knee.
 
 ## Limits
@@ -337,7 +374,8 @@ the deployment is saturated at that stage, and its latencies describe a queue, n
 - A job whose pod never starts (image pull, no node) is only ended by `BENCH_JOB_TIMEOUT`.
 - P/D and wide-EP deployments are refused: the prefix-group sizes depend on the prefill and decode pools
   separately, and that sizing is not built.
-- The script runs the load and stores the results. Reading knees and fitting `w` and `c` is a separate step.
+- `run-benchmarks.sh` runs the load and stores the results. Fitting `w` and `c` is a separate step,
+  `lib/bench.py fit`, on a copy of the results. It reads the latest report of each job only.
 - The load of a job is the measured chat rate scaled by assumed token weights. It is right for `gp-chat` and
   rougher the less a job looks like it: check the knee of the long-input shape cells first.
 - Two runs of the script on one deployment at the same time break each other. Start one.
