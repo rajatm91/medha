@@ -66,8 +66,8 @@ occasional study, run when a new strategy is introduced.
 | --- | --- | --- |
 | `gp-chat` | Unique chat-length prompts, open loop | The knee for plain chat. Nothing to cache: the control workload |
 | `gp-heavy-tail` | Mostly short prompts, some as long as the context allows | Tail latency when long prompts share pods with short ones |
-| `gp-multiturn` | Conversations that grow turn by turn, closed loop | Users served when the history is cached |
-| `gp-shared-prefix` | Many tenants, each with its own 6,000-token system prompt | The cached share with many system prompts; where prefix routing shows |
+| `gp-multiturn` | Conversations that grow turn by turn behind a 10,000-token system prompt, closed loop | Users served when the history is cached |
+| `gp-shared-prefix` | Many tenants, each with its own 10,000-token system prompt | The cached share with many system prompts; where prefix routing shows |
 | `agentic-replay` | Recorded coding-agent sessions | Sessions served at once, tool calls included |
 | `voicebot-replay` | Recorded voice-bot calls | Calls served at once, against the stated business load |
 | `prefix-hit-*` (5) | One shape (4,000 in / 256 out) at 0%, 50% and 90% cached, at a working set that fits the GPU cache and one that spills into the CPU tier | `c`, the price weight of a cached input token |
@@ -132,12 +132,19 @@ Other sizes follow the same inputs:
 | Shape grid outputs | 128, 256, 512, 1,024, 1,536, 2,048 | same |
 | `gp-heavy-tail` input | max 27/32 of the context, mean 1/16, std 1/8 | 55,296 / 4,096 / 8,192 |
 | `agentic-replay` sessions kept | largest call <= 3/4 of the context | 49,152 |
-| `gp-shared-prefix` system prompts | 6,000 tokens each (a quarter of the context if that is less); next power of two above 1.5 x GPU KV tokens / 6,000 | 256 |
+| System prompt of an app (`gp-shared-prefix`, `gp-multiturn`) | 10,000 tokens (a quarter of the context if that is less) | 10,000 |
+| `gp-chat` longest input | 10,000 tokens (half of the context if that is less); the mean stays 1,500 | 10,000 |
+| `gp-shared-prefix` system prompts | next power of two above 1.5 x GPU KV tokens / the system prompt length | 128 |
 | `prefix-hit-*-hbm` prefixes | pods x power of two below GPU KV tokens / (8 x 4,256) | 128 |
 | `prefix-hit-*-cpu` prefixes | pods x power of two below (GPU KV tokens + CPU-tier tokens / 2) / 4,256 | 4,096 |
 
-`gp-chat`, `gp-multiturn` and `voicebot-replay` keep their lengths on every model, so their results compare
-across models. The other jobs stretch with the context, so a model is tested at its own limit.
+`gp-chat`, `gp-multiturn` and `voicebot-replay` keep their lengths on every model with a context of 40,000 or
+more, so their results compare across models. The other jobs stretch with the context, so a model is tested at
+its own limit.
+
+The system prompt is 10,000 tokens because most apps on the platform carry 8,000 to 10,000 (since 2026-12-22;
+before, 2,000 in `gp-multiturn` and 6,000 in `gp-shared-prefix`). Results of those two jobs from before that
+date do not compare with later ones.
 
 ### The shape grid
 

@@ -353,8 +353,8 @@ done
 [[ $(ls "$D"/*.yaml | wc -l) -eq 32 ]] || fail bench "expected 32 job files (12 + the weights set, 18 + 2 named), got $(ls "$D"/*.yaml | wc -l)"
 for f in "$D"/*.yaml; do yq -e 'true' "$f" >/dev/null 2>&1 || fail bench "not valid YAML: $f"; done
 grep -q 'num_groups: 128 ' "$D/prefix-hit-50-hbm.r1.yaml" && grep -q 'num_groups: 4096 ' "$D/prefix-hit-50-cpu.r1.yaml" &&
-  grep -q 'num_groups: 256 ' "$D/gp-shared-prefix.r1.yaml" && [[ -f $D/shape-49152x1024.r1.yaml && ! -f $D/shape-49152x1024.r2.yaml ]] ||
-  fail bench "Qwen sizes changed (prefix groups 128 / 4096, shared-prefix groups 256, shape-49152x1024 once)"
+  grep -q 'num_groups: 128 ' "$D/gp-shared-prefix.r1.yaml" && [[ -f $D/shape-49152x1024.r1.yaml && ! -f $D/shape-49152x1024.r2.yaml ]] ||
+  fail bench "Qwen sizes changed (prefix groups 128 / 4096, shared-prefix groups 128, shape-49152x1024 once)"
 # every run sends its own prompts: no fixed seed outside agentic-replay (same sessions whatever the seed)
 ! grep -lE '^[[:space:]]*(base_)?seed:[[:space:]]*[0-9]' ../benchmarks/generic/*.yaml | grep -v agentic-replay ||
   fail bench "a generic job has a fixed seed: write \${{ seed }}"

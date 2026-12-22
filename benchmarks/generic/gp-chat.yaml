@@ -1,6 +1,6 @@
 # General-purpose chat load (inference-perf v0.7.1), for the EPP vs no-EPP comparison. Control workload.
 #
-# Unique prompts, chat-like lengths: input lognormal mean 1,500 (50-8,000), output lognormal
+# Unique prompts, chat-like lengths: input lognormal mean 1,500 (50-10,000), output lognormal
 #   mean 300 (10-1,024). Every request draws its own text, so almost nothing hits the prefix cache.
 #   Prompts are real text (data.type synthetic: a slice of the built-in 5 MB Shakespeare corpus from a random
 #   offset, cut to the sampled token count), not random tokens: the profile runs speculative decoding, and
@@ -53,7 +53,7 @@ data:
       input_distribution:
         type: lognormal
         min: 50
-        max: ${{ min(8000, ctx // 2) }}
+        max: ${{ min(10000, ctx // 2) }}
         mean: 1500
         std_dev: 1500
         total_count: ${{ max(16000, max_stage_requests) }}   # length table; index restarts each stage, so >= largest stage
