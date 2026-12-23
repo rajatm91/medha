@@ -35,6 +35,7 @@ type member struct {
 	typ  byte
 	body string
 	link string
+	pax  map[string]string
 }
 
 func archive(t *testing.T, ms ...member) *bytes.Buffer {
@@ -42,7 +43,7 @@ func archive(t *testing.T, ms ...member) *bytes.Buffer {
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	for _, m := range ms {
-		if err := tw.WriteHeader(&tar.Header{Name: m.name, Typeflag: m.typ, Size: int64(len(m.body)), Mode: 0o644, Linkname: m.link}); err != nil {
+		if err := tw.WriteHeader(&tar.Header{Name: m.name, Typeflag: m.typ, Size: int64(len(m.body)), Mode: 0o644, Linkname: m.link, PAXRecords: m.pax}); err != nil {
 			t.Fatal(err)
 		}
 		tw.Write([]byte(m.body))
@@ -252,6 +253,23 @@ func TestHostileArchivesAreRefusedWhole(t *testing.T) {
 	deep := member{name: strings.Repeat("a/", 17) + "config.yaml", typ: tar.TypeReg, body: "{}"}
 	if f, err := collect("", archive(t, good, deep), Options{}); status(err) != 400 || f != nil || !strings.Contains(err.Error(), "16 folders deep") {
 		t.Errorf("a path 17 folders deep: %+v %v", f, err)
+	}
+	// Extended headers are inflated too and have no size of their own: 40 of 500 kB against a cap of 1 MB.
+	var padded []member
+	for i := 0; i < 40; i++ {
+		padded = append(padded, member{name: fmt.Sprintf("p/skipped%d.txt", i), typ: tar.TypeReg, pax: map[string]string{"MEDHA.pad": strings.Repeat("x", 500<<10)}})
+	}
+	if _, err := collect("", archive(t, padded...), Options{MaxUnpacked: mb}); status(err) != 400 || !strings.Contains(err.Error(), "1 MB") {
+		t.Errorf("large extended headers: %v", err)
+	}
+	// Many attempts, each with a config under the file limit: what is kept in memory has a limit too.
+	var configs []member
+	for i := 0; i < 72; i++ {
+		configs = append(configs, member{name: fmt.Sprintf("p/d/j/a%d/config.yaml", i), typ: tar.TypeReg, body: `{"x":"` + strings.Repeat("a", 950<<10) + `"}`},
+			member{name: fmt.Sprintf("p/d/j/a%d/stage_0_lifecycle_metrics.json", i), typ: tar.TypeReg, body: "{}"})
+	}
+	if f, err := collect("", archive(t, configs...), Options{MaxUnpacked: 128 * mb}); status(err) != 400 || f != nil || !strings.Contains(err.Error(), "64 MB together") {
+		t.Errorf("many large configs: %v", err)
 	}
 	// What is told about a bad file names the file, not where the server unpacked it.
 	f, err := collect("", archive(t, member{name: "p/d/j/a/stage_0_lifecycle_metrics.json", typ: tar.TypeReg, body: "not json"}), Options{})

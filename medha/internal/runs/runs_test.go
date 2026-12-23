@@ -1,6 +1,7 @@
 package runs
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -144,9 +145,16 @@ func TestSameFilesSameSHA(t *testing.T) {
 
 func TestOversizedFileIsRefused(t *testing.T) {
 	d := runstest.Make(t, t.TempDir(), runstest.Run{Plan: "tiered", RunDate: "d", Job: "gp-chat", Attempt: "t1", Stages: ladder})
-	os.WriteFile(filepath.Join(d, "stage_0_lifecycle_metrics.json"), []byte("{\"x\":\""+strings.Repeat("a", 16<<20)+"\"}"), 0o644)
-	if _, err := ParseAttempt(d, nil); err == nil || !strings.Contains(err.Error(), "stage_0_lifecycle_metrics.json") || !strings.Contains(err.Error(), "16 MB") || strings.Contains(err.Error(), d) {
+	os.WriteFile(filepath.Join(d, "stage_0_lifecycle_metrics.json"), []byte("{\"x\":\""+strings.Repeat("a", 1<<20)+"\"}"), 0o644)
+	if _, err := ParseAttempt(d, nil); err == nil || !strings.Contains(err.Error(), "stage_0_lifecycle_metrics.json") || !strings.Contains(err.Error(), "1 MB") || strings.Contains(err.Error(), d) {
 		t.Fatalf("error %v, want one naming the file and the limit, not the folder", err)
+	}
+	// Many files, each under the limit: the attempt as a whole has a limit too.
+	for i := 0; i < 10; i++ {
+		os.WriteFile(filepath.Join(d, fmt.Sprintf("stage_%d_lifecycle_metrics.json", i)), []byte("{\"x\":\""+strings.Repeat("a", 900<<10)+"\"}"), 0o644)
+	}
+	if _, err := ParseAttempt(d, nil); err == nil || !strings.Contains(err.Error(), "8 MB together") {
+		t.Fatalf("error %v, want one naming the limit of the attempt", err)
 	}
 }
 

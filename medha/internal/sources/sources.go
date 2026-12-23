@@ -51,6 +51,28 @@ var ErrTooBig = errors.New("the object is larger than allowed")
 // memberCost is charged against the cap for every archive member, so empty members are not free.
 const memberCost = 512
 
+// maxConfigs is the most that the config.yaml files of one path or archive may add up to. A config is a few
+// kilobytes, so this is thousands of attempts.
+const maxConfigs = 64 << 20
+
+// inflated stops reading once an archive has inflated to more than left bytes. The member sizes in the headers
+// do not cover everything that is inflated: extended headers carry up to 1 MB each and have no size of their own.
+type inflated struct {
+	r    io.Reader
+	left int64
+}
+
+var errInflated = errors.New("inflated past the cap")
+
+func (c *inflated) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errInflated
+	}
+	n, err := c.r.Read(p)
+	c.left -= int64(n)
+	return n, err
+}
+
 // maxDepth is the most folders an archive path may have. A result tree is four deep; without a limit one member
 // could make a chain of folders as long as the file system allows for the cost of one.
 const maxDepth = 16
@@ -155,7 +177,7 @@ func parse(root, base, within, source, location string, fill map[string]string) 
 	if len(dirs) == 0 {
 		return nil, refuse(400, "no stage_<n>_lifecycle_metrics.json found: this is not an inference-perf result folder")
 	}
-	f := &Found{Source: source, Location: location}
+	f, kept := &Found{Source: source, Location: location}, 0
 	for _, d := range dirs {
 		rel := d
 		if base != "" {
@@ -169,6 +191,9 @@ func parse(root, base, within, source, location string, fill map[string]string) 
 		if err != nil {
 			f.Notes = append(f.Notes, fmt.Sprintf("ignored %s/%s/%s/%s: %v", names.Plan, names.RunDate, names.Job, names.Attempt, err))
 			continue
+		}
+		if kept += len(a.Config); kept > maxConfigs { // configs are kept in memory until the runs are stored
+			return nil, refuse(400, "the config.yaml files hold more than %d MB together", maxConfigs>>20)
 		}
 		a.Sizing = runs.ReadSizing(d, within)
 		f.Attempts = append(f.Attempts, a)
@@ -191,7 +216,8 @@ func unpack(ctx context.Context, r io.Reader, dest string, max int64) error {
 	}
 	tooBig := refuse(400, "the archive unpacks to more than %d MB", max>>20)
 	// Members that are skipped are still inflated to get past them, so they have a budget too.
-	tr, left, skipped := tar.NewReader(gz), max, 16*max
+	// 17 times the cap: the files written, the skipped ones, and every header.
+	tr, left, skipped := tar.NewReader(&inflated{r: gz, left: 17*max + 1<<20}), max, 16*max
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -199,6 +225,9 @@ func unpack(ctx context.Context, r io.Reader, dest string, max int64) error {
 		h, err := tr.Next()
 		if err == io.EOF {
 			return nil
+		}
+		if errors.Is(err, errInflated) {
+			return tooBig
 		}
 		if err != nil {
 			return refuse(400, "the archive is damaged: %v", err)
@@ -242,6 +271,9 @@ func unpack(ctx context.Context, r io.Reader, dest string, max int64) error {
 		_, err = io.CopyN(f, tr, h.Size)
 		if cerr := f.Close(); err == nil {
 			err = cerr
+		}
+		if errors.Is(err, errInflated) {
+			return tooBig
 		}
 		if err != nil {
 			return refuse(400, "the archive is damaged: %v", err)

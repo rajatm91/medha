@@ -166,7 +166,7 @@ func ParseAttempt(folder string, names *Names) (*Attempt, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the folder")
 	}
-	sum, read := sha256.New(), map[string]obj{}
+	sum, read, total := sha256.New(), map[string]obj{}, 0
 	var raw json.RawMessage
 	for _, e := range entries { // ReadDir sorts by name, so the hash does not depend on the file system
 		if !e.Type().IsRegular() || !Wanted.MatchString(e.Name()) { // regular files only: a link could lead out of an allowed folder
@@ -175,6 +175,9 @@ func ParseAttempt(folder string, names *Names) (*Attempt, error) {
 		b, err := readCapped(filepath.Join(folder, e.Name()))
 		if err != nil {
 			return nil, fmt.Errorf("cannot read %s: %v", e.Name(), err) // the caller shows this: no server path in it
+		}
+		if total += len(b); total > maxAttempt { // every file is under the limit, but there can be many
+			return nil, fmt.Errorf("its result files are larger than %d MB together", maxAttempt>>20)
 		}
 		sum.Write([]byte(e.Name() + "\x00"))
 		sum.Write(b)
@@ -245,9 +248,13 @@ func ParseAttempt(folder string, names *Names) (*Attempt, error) {
 	return a, nil
 }
 
-// maxFile is the largest result file that is read. A stage summary is tens of kilobytes; a file is held in memory
-// whole and parsed, so without a limit one upload could take all the memory the portal has.
-const maxFile = 16 << 20
+// maxFile is the largest result file that is read, and maxAttempt the most that all files of one attempt may add
+// up to. A stage summary is under ten kilobytes; every file of an attempt is held in memory parsed, so without
+// limits one upload could take all the memory the portal has.
+const (
+	maxFile    = 1 << 20
+	maxAttempt = 8 << 20
+)
 
 // readCapped reads a file of at most maxFile bytes. Its errors carry no path.
 func readCapped(p string) ([]byte, error) {
