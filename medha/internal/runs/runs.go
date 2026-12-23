@@ -30,10 +30,12 @@ const (
 )
 
 var (
-	arm       = regexp.MustCompile(`^t\d+-\w+$`) // the old layout has an arm folder between setup and day
-	lifecycle = regexp.MustCompile(`^stage_(\d+)_lifecycle_metrics\.json$`)
+	arm = regexp.MustCompile(`^t\d+-\w+$`) // the old layout has an arm folder between setup and day
+	// A stage number is written one way only (no leading zeros, at most four digits): with "00" and "000" also
+	// read as stage 0, many small files would each become another copy of the real stage 0 in memory.
+	lifecycle = regexp.MustCompile(`^stage_(0|[1-9]\d{0,3})_lifecycle_metrics\.json$`)
 	// Wanted matches the files of an attempt folder that are read.
-	Wanted = regexp.MustCompile(`^(config\.yaml|stage_\d+_(lifecycle|prometheus|session_lifecycle)_metrics\.json)$`)
+	Wanted = regexp.MustCompile(`^(config\.yaml|stage_(0|[1-9]\d{0,3})_(lifecycle|prometheus|session_lifecycle)_metrics\.json)$`)
 )
 
 // Attempt is one timestamp folder of one job.

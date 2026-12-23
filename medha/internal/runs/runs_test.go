@@ -171,6 +171,17 @@ func TestOversizedFileIsRefused(t *testing.T) {
 	}
 }
 
+func TestStageNumbersAreWrittenOneWay(t *testing.T) {
+	d := runstest.Make(t, t.TempDir(), runstest.Run{Plan: "tiered", RunDate: "d", Job: "gp-chat", Attempt: "t1", Stages: ladder})
+	want := parse(t, d)
+	for _, alias := range []string{"00", "000", "01", "99999999999999999999"} {
+		os.WriteFile(filepath.Join(d, "stage_"+alias+"_lifecycle_metrics.json"), []byte("{}"), 0o644)
+	}
+	if got := parse(t, d); len(got.Stages) != len(want.Stages) || !got.Complete || got.SHA256 != want.SHA256 {
+		t.Fatalf("%d stages, complete %v: another spelling of a stage number must not be read", len(got.Stages), got.Complete)
+	}
+}
+
 func TestConfigMustBeJSON(t *testing.T) {
 	d := runstest.Make(t, t.TempDir(), runstest.Run{Plan: "tiered", RunDate: "d", Job: "gp-chat", Attempt: "t1", Stages: ladder})
 	os.WriteFile(filepath.Join(d, "config.yaml"), []byte("load:\n  type: poisson\n"), 0o644)
