@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Benchmarks · MEDHA</title><link rel="stylesheet" href="/static/portal.css"></head><body>
+<div class="bar">
+  <b>MEDHA</b><a class="here" href="/benchmarks">Benchmarks</a>
+  <label>Model <select id="model"></select></label>
+  <div class="runs" id="runs" role="group" aria-label="Runs to compare"></div>
+  <label>TTFT ≤ <select id="ttft"></select></label>
+  <label>TPOT ≤ <select id="tpot"></select></label>
+  <label>tested on <select id="pct"><option>p50</option><option selected>p90</option><option>p99</option></select></label>
+  <label>Workload <select id="job"></select></label>
+  <label>Show <select id="unit"><option value="rps">requests/s</option><option value="out_tps">output tokens/s</option></select></label>
+  <span class="grow"></span><button class="main" id="add">Add runs</button>
+</div>
+<div class="msg" id="msg" role="status"></div>
+<main id="page" hidden>
+  <h3>Blended best throughput, all workloads <span class="est">estimated</span></h3>
+  <p class="sub" id="blendnote"></p><div class="heads" id="blend"></div>
+
+  <h3>Selected workload</h3>
+  <p class="sub" id="selnote"></p><div class="heads" id="sel"></div>
+
+  <h3>Every workload, and its share of traffic</h3>
+  <p class="sub">Shares are shares of tokens. Edit one and press Enter or Tab: the blended figure follows. Any total is scaled to 100%. Click a row to chart that workload.
+    <button id="calcmix">Calculator mix</button> <button id="eqmix">Equal shares</button></p>
+  <table class="wt" id="wt"></table>
+
+  <h3 id="chartsfor"></h3>
+  <p class="sub">One line per ticked run. A ring marks the last stage of each run that meets the limits (its knee lies between that stage and the next); the dashed red line is the limit. Hover a point for its numbers.
+    <label><input type="checkbox" id="log" checked> log scale on latency axes</label></p>
+  <div class="two" id="charts"></div>
+
+  <h3>Throughput at every pair of limits</h3>
+  <p class="sub">For the selected workload. The outlined cell is the pair picked above; click a cell to pick it.</p>
+  <div class="grids" id="grids"></div>
+
+  <h3 id="shapehead">Request shape</h3>
+  <p class="sub" id="shapenote">Best throughput of each shape job: prompt tokens down, output tokens across.</p>
+  <div class="grids" id="shape"></div>
+
+  <h3>Deployments</h3><div class="heads" id="deploy"></div>
+  <h3>Caveats</h3><ul class="cav" id="caveats"></ul>
+</main>
+<dialog id="addruns" aria-labelledby="addtitle"></dialog>
+<script src="/static/addruns.js"></script><script src="/static/bench.js"></script>
+</body></html>

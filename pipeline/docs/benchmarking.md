@@ -380,6 +380,34 @@ the deployment is saturated at that stage, and its latencies describe a queue, n
   each is). If not, cost is not linear and one `w` does not describe the model.
 - The three passes of a workload agree within a few percent at the knee.
 
+## Reading the results in the portal
+
+The MEDHA portal (`medha/`, see its README to start it) has a **Benchmarks** page for one run or a comparison of
+runs of the same model: two plans, or two deployments.
+
+1. Open `/benchmarks` and press **Add runs**. Give the results path, for example
+   `gs://<BENCH_BUCKET>/inference-perf/<model>/<plan>/<run date>`, a folder on the portal's machine, or a
+   `.tar.gz` of the folder. The portal's operator decides which buckets and folders are allowed. The per-request
+   report is never read, so leave it out of an archive.
+2. Pick the model and tick the runs. The first run ticked is the baseline of every gap.
+3. Pick the limits (TTFT, TPOT, percentile). Every figure on the page follows.
+
+What the page shows, top to bottom: the blended best throughput over a mix of workloads you can edit; the best
+throughput of the selected workload; every workload with its share; ten charts of the selected workload with each
+run's knee marked; throughput at every pair of limits; the request-shape grid; the sizing note of each run; and
+caveats the portal worked out (incomplete attempts, a knee at the last stage, runs without server metrics).
+
+The knee is the rule of `bench.py knee`, with the limits and percentile you picked: a stage counts when TTFT and
+TPOT are within the limits, at most 1% of requests failed, at least 30 were answered and, for a rate job, at least
+95% of the asked rate was sent. The knee is under the first stage that fails, between it and the last stage that
+passes. Unlike `bench.py knee`, the page also handles user-count and session jobs, which have no asked rate.
+For a rate job the throughput at the knee is the rate sent times the share of requests answered, not the report's
+requests per second: that figure counts the wait for the last answers as time and reads low when replies are long.
+
+KV cache utilization and preemptions come from `stage_<n>_prometheus_metrics.json`. A job writes that file only
+when its template has a `metrics:` block; `gp-chat`, `gp-chat-sweep`, `gp-heavy-tail`, `gp-shared-prefix` and
+`voicebot-replay` got one on 2026-12-19, so their earlier runs show "not recorded".
+
 ## Limits
 
 - A shape cell must leave 64 tokens of the context free, and `voicebot-replay` needs a context of 32,768
