@@ -281,4 +281,5 @@ $('log').onchange = e => { st.log = e.target.checked; charts(); };
 $('calcmix').onclick = () => { st.shares = Object.fromEntries(view.jobs.map(j => [j.name, CALC_MIX[j.name] || 0])); load(); };
 $('eqmix').onclick = () => { st.shares = null; load(); };
 $('add').onclick = () => window.AddRuns.open(() => { st.runs = null; load(); });
+st.job = new URLSearchParams(location.search).get('job') || ''; // a link may name the workload; the service falls back to the first one if it is unknown
 load();
