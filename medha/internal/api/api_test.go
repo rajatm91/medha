@@ -199,6 +199,9 @@ func TestWhoMayDoWhat(t *testing.T) {
 	if _, body := do(t, v, call{method: "GET", path: "/v1/me", user: "reader@example.com"}); body["run_buckets"] != nil {
 		t.Errorf("a reader is told the buckets: %v", body)
 	}
+	if _, body := do(t, v, call{method: "GET", path: "/v1/me"}); body["platform"] != false || body["run_buckets"] != nil || body["max_upload_mb"] != nil {
+		t.Errorf("a caller with no name is on the team: %v", body)
+	}
 }
 
 func TestAddRunsThenReadBenchmarks(t *testing.T) {

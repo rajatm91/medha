@@ -51,6 +51,10 @@ var ErrTooBig = errors.New("the object is larger than allowed")
 // memberCost is charged against the cap for every archive member, so empty members are not free.
 const memberCost = 512
 
+// maxDepth is the most folders an archive path may have. A result tree is four deep; without a limit one member
+// could make a chain of folders as long as the file system allows for the cost of one.
+const maxDepth = 16
+
 // Options are the operator's limits and the caller's extras.
 type Options struct {
 	Roots       []string          // folders a local path may lie in; empty switches local paths off
@@ -200,6 +204,9 @@ func unpack(ctx context.Context, r io.Reader, dest string, max int64) error {
 			return refuse(400, "the archive is damaged: %v", err)
 		}
 		name := filepath.ToSlash(h.Name)
+		if left -= memberCost; left < 0 { // every entry, folders too: an archive of only folder entries is not free
+			return tooBig
+		}
 		switch h.Typeflag {
 		case tar.TypeDir, tar.TypeXGlobalHeader:
 			continue
@@ -211,8 +218,8 @@ func unpack(ctx context.Context, r io.Reader, dest string, max int64) error {
 			slices.Contains(strings.Split(name, "/"), "..") {
 			return refuse(400, "the archive holds %s, a path that leaves the archive", h.Name)
 		}
-		if left -= memberCost; left < 0 {
-			return tooBig
+		if strings.Count(name, "/") > maxDepth {
+			return refuse(400, "the archive holds a path more than %d folders deep", maxDepth)
 		}
 		if !wanted(name) {
 			if skipped -= h.Size; skipped < 0 {

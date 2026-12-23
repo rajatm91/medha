@@ -241,6 +241,18 @@ func TestHostileArchivesAreRefusedWhole(t *testing.T) {
 	if _, err := collect("", archive(t, many...), Options{MaxUnpacked: mb}); status(err) != 400 || !strings.Contains(err.Error(), "1 MB") {
 		t.Errorf("thousands of empty members: %v", err)
 	}
+	// Folder entries cost something too, and one member must not make a long chain of folders.
+	var dirs []member
+	for i := 0; i < 4000; i++ {
+		dirs = append(dirs, member{name: fmt.Sprintf("p/d%d/", i), typ: tar.TypeDir})
+	}
+	if _, err := collect("", archive(t, dirs...), Options{MaxUnpacked: mb}); status(err) != 400 || !strings.Contains(err.Error(), "1 MB") {
+		t.Errorf("thousands of folder entries: %v", err)
+	}
+	deep := member{name: strings.Repeat("a/", 17) + "config.yaml", typ: tar.TypeReg, body: "{}"}
+	if f, err := collect("", archive(t, good, deep), Options{}); status(err) != 400 || f != nil || !strings.Contains(err.Error(), "16 folders deep") {
+		t.Errorf("a path 17 folders deep: %+v %v", f, err)
+	}
 	// What is told about a bad file names the file, not where the server unpacked it.
 	f, err := collect("", archive(t, member{name: "p/d/j/a/stage_0_lifecycle_metrics.json", typ: tar.TypeReg, body: "not json"}), Options{})
 	if err != nil || len(f.Notes) != 1 || !strings.Contains(f.Notes[0], "stage_0_lifecycle_metrics.json") || strings.Contains(f.Notes[0], "medha-runs-") || strings.Contains(f.Notes[0], os.TempDir()) {

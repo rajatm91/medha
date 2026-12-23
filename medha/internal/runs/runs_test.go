@@ -142,6 +142,14 @@ func TestSameFilesSameSHA(t *testing.T) {
 	}
 }
 
+func TestOversizedFileIsRefused(t *testing.T) {
+	d := runstest.Make(t, t.TempDir(), runstest.Run{Plan: "tiered", RunDate: "d", Job: "gp-chat", Attempt: "t1", Stages: ladder})
+	os.WriteFile(filepath.Join(d, "stage_0_lifecycle_metrics.json"), []byte("{\"x\":\""+strings.Repeat("a", 16<<20)+"\"}"), 0o644)
+	if _, err := ParseAttempt(d, nil); err == nil || !strings.Contains(err.Error(), "stage_0_lifecycle_metrics.json") || !strings.Contains(err.Error(), "16 MB") || strings.Contains(err.Error(), d) {
+		t.Fatalf("error %v, want one naming the file and the limit, not the folder", err)
+	}
+}
+
 func TestConfigMustBeJSON(t *testing.T) {
 	d := runstest.Make(t, t.TempDir(), runstest.Run{Plan: "tiered", RunDate: "d", Job: "gp-chat", Attempt: "t1", Stages: ladder})
 	os.WriteFile(filepath.Join(d, "config.yaml"), []byte("load:\n  type: poisson\n"), 0o644)

@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -170,9 +172,9 @@ func ParseAttempt(folder string, names *Names) (*Attempt, error) {
 		if !e.Type().IsRegular() || !Wanted.MatchString(e.Name()) { // regular files only: a link could lead out of an allowed folder
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(folder, e.Name()))
+		b, err := readCapped(filepath.Join(folder, e.Name()))
 		if err != nil {
-			return nil, fmt.Errorf("cannot read %s", e.Name()) // the caller shows this: no server path in it
+			return nil, fmt.Errorf("cannot read %s: %v", e.Name(), err) // the caller shows this: no server path in it
 		}
 		sum.Write([]byte(e.Name() + "\x00"))
 		sum.Write(b)
@@ -241,6 +243,27 @@ func ParseAttempt(folder string, names *Names) (*Attempt, error) {
 		a.Stages = append(a.Stages, s)
 	}
 	return a, nil
+}
+
+// maxFile is the largest result file that is read. A stage summary is tens of kilobytes; a file is held in memory
+// whole and parsed, so without a limit one upload could take all the memory the portal has.
+const maxFile = 16 << 20
+
+// readCapped reads a file of at most maxFile bytes. Its errors carry no path.
+func readCapped(p string) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, errors.New("it cannot be opened")
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err != nil {
+		return nil, errors.New("it cannot be read")
+	}
+	if len(b) > maxFile {
+		return nil, fmt.Errorf("it is larger than %d MB", maxFile>>20)
+	}
+	return b, nil
 }
 
 // ReadSizing returns the runner's sizing note of the run an attempt folder belongs to, or "" when there is none.

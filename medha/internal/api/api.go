@@ -98,7 +98,9 @@ func New(s Settings) (*Server, error) {
 	}
 	v := &Server{s: s, st: st, platform: map[string]bool{}}
 	for _, u := range append(append([]string{s.DevUser}, s.Preparers...), s.Approvers...) { // the dev user is on the team
-		v.platform[strings.ToLower(u)] = true
+		if u != "" { // no dev user is the usual case: a caller with no name must not be on the team
+			v.platform[strings.ToLower(u)] = true
+		}
 	}
 	static, _ := fs.Sub(web.Static, "static")
 	mux := http.NewServeMux()
