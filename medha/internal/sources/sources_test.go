@@ -262,14 +262,15 @@ func TestHostileArchivesAreRefusedWhole(t *testing.T) {
 	if _, err := collect("", archive(t, padded...), Options{MaxUnpacked: mb}); status(err) != 400 || !strings.Contains(err.Error(), "1 MB") {
 		t.Errorf("large extended headers: %v", err)
 	}
-	// Many attempts, each with a config under the file limit: what is kept in memory has a limit too.
+	// Many attempts, each with files under the file limit: what is kept in memory has a limit too, and it
+	// counts the stage files, not only the config.
 	var configs []member
 	for i := 0; i < 72; i++ {
-		configs = append(configs, member{name: fmt.Sprintf("p/d/j/a%d/config.yaml", i), typ: tar.TypeReg, body: `{"x":"` + strings.Repeat("a", 950<<10) + `"}`},
-			member{name: fmt.Sprintf("p/d/j/a%d/stage_0_lifecycle_metrics.json", i), typ: tar.TypeReg, body: "{}"})
+		configs = append(configs, member{name: fmt.Sprintf("p/d/j/a%d/config.yaml", i), typ: tar.TypeReg, body: "{}"},
+			member{name: fmt.Sprintf("p/d/j/a%d/stage_0_lifecycle_metrics.json", i), typ: tar.TypeReg, body: `{"x":"` + strings.Repeat("a", 950<<10) + `"}`})
 	}
 	if f, err := collect("", archive(t, configs...), Options{MaxUnpacked: 128 * mb}); status(err) != 400 || f != nil || !strings.Contains(err.Error(), "64 MB together") {
-		t.Errorf("many large configs: %v", err)
+		t.Errorf("many large attempts: %v", err)
 	}
 	// What is told about a bad file names the file, not where the server unpacked it.
 	f, err := collect("", archive(t, member{name: "p/d/j/a/stage_0_lifecycle_metrics.json", typ: tar.TypeReg, body: "not json"}), Options{})

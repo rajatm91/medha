@@ -47,6 +47,7 @@ type Attempt struct {
 	Complete bool            `json:"complete"`  // a stage file for every stage config.yaml declares
 	Sizing   string          `json:"sizing"`    // the runner's sizing note, set by the caller from ReadSizing
 	Config   json.RawMessage `json:"-"`
+	Bytes    int             `json:"-"` // size of the result files read: an upper bound on what the attempt holds in memory
 	SHA256   string          `json:"sha256"`
 	Stages   []model.Stage   `json:"stages,omitempty"`
 }
@@ -201,7 +202,7 @@ func ParseAttempt(folder string, names *Names) (*Attempt, error) {
 	}
 	declared, _ := load["stages"].([]any)
 
-	a := &Attempt{Model: "unknown", Plan: names.Plan, RunDate: names.RunDate, Job: names.Job, Attempt: names.Attempt,
+	a := &Attempt{Bytes: total, Model: "unknown", Plan: names.Plan, RunDate: names.RunDate, Job: names.Job, Attempt: names.Attempt,
 		LoadType: lt[0], Config: raw, SHA256: hex.EncodeToString(sum.Sum(nil))}
 	if m, _ := sub(config, "server")["model_name"].(string); m != "" {
 		a.Model = m

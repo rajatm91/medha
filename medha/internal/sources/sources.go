@@ -51,9 +51,9 @@ var ErrTooBig = errors.New("the object is larger than allowed")
 // memberCost is charged against the cap for every archive member, so empty members are not free.
 const memberCost = 512
 
-// maxConfigs is the most that the config.yaml files of one path or archive may add up to. A config is a few
-// kilobytes, so this is thousands of attempts.
-const maxConfigs = 64 << 20
+// maxKept is the most that the result files and sizing notes of one path or archive may add up to. Six run dates
+// of the full suite are under 2 MB.
+const maxKept = 64 << 20
 
 // inflated stops reading once an archive has inflated to more than left bytes. The member sizes in the headers
 // do not cover everything that is inflated: extended headers carry up to 1 MB each and have no size of their own.
@@ -177,7 +177,7 @@ func parse(root, base, within, source, location string, fill map[string]string) 
 	if len(dirs) == 0 {
 		return nil, refuse(400, "no stage_<n>_lifecycle_metrics.json found: this is not an inference-perf result folder")
 	}
-	f, kept := &Found{Source: source, Location: location}, 0
+	f, kept, sizing := &Found{Source: source, Location: location}, 0, map[string]string{}
 	for _, d := range dirs {
 		rel := d
 		if base != "" {
@@ -192,10 +192,16 @@ func parse(root, base, within, source, location string, fill map[string]string) 
 			f.Notes = append(f.Notes, fmt.Sprintf("ignored %s/%s/%s/%s: %v", names.Plan, names.RunDate, names.Job, names.Attempt, err))
 			continue
 		}
-		if kept += len(a.Config); kept > maxConfigs { // configs are kept in memory until the runs are stored
-			return nil, refuse(400, "the config.yaml files hold more than %d MB together", maxConfigs>>20)
+		run := filepath.Dir(filepath.Dir(d)) // the sizing note belongs to the run date: read once, one copy in memory
+		note, seen := sizing[run]
+		if !seen {
+			note = runs.ReadSizing(d, within)
+			sizing[run], kept = note, kept+len(note)
 		}
-		a.Sizing = runs.ReadSizing(d, within)
+		if kept += a.Bytes; kept > maxKept { // attempts are kept in memory until the runs are stored
+			return nil, refuse(400, "the result files hold more than %d MB together", maxKept>>20)
+		}
+		a.Sizing = note
 		f.Attempts = append(f.Attempts, a)
 	}
 	return f, nil
