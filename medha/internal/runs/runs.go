@@ -177,7 +177,7 @@ func ParseAttempt(folder string, names *Names) (*Attempt, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cannot read %s: %v", e.Name(), err) // the caller shows this: no server path in it
 		}
-		if total += len(b); total > maxAttempt { // every file is under the limit, but there can be many
+		if total += len(b) + fileCost; total > maxAttempt { // every file is under the limit, but there can be many
 			return nil, fmt.Errorf("its result files are larger than %d MB together", maxAttempt>>20)
 		}
 		sum.Write([]byte(e.Name() + "\x00"))
@@ -255,6 +255,8 @@ func ParseAttempt(folder string, names *Names) (*Attempt, error) {
 const (
 	maxFile    = 1 << 20
 	maxAttempt = 8 << 20
+	fileCost   = 1024    // counted for every file on top of its size: a stage parsed from "{}" still takes memory
+	maxSizing  = 4 << 10 // the sizing note is one line, and it is stored with every attempt of its run date
 )
 
 // readCapped reads a file of at most maxFile bytes. Its errors carry no path.
@@ -293,7 +295,7 @@ func ReadSizing(folder, within string) string {
 	if rel, err := filepath.Rel(base, p); err != nil || !filepath.IsLocal(rel) {
 		return ""
 	}
-	if st, err := os.Lstat(p); err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+	if st, err := os.Lstat(p); err != nil || !st.Mode().IsRegular() || st.Size() > maxSizing {
 		return ""
 	}
 	b, err := os.ReadFile(p)

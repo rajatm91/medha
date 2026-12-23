@@ -196,9 +196,11 @@ func parse(root, base, within, source, location string, fill map[string]string) 
 		note, seen := sizing[run]
 		if !seen {
 			note = runs.ReadSizing(d, within)
-			sizing[run], kept = note, kept+len(note)
+			sizing[run] = note
 		}
-		if kept += a.Bytes; kept > maxKept { // attempts are kept in memory until the runs are stored
+		// Attempts are kept in memory until the runs are stored. The note counts for every attempt: it is
+		// stored with each one.
+		if kept += a.Bytes + len(note); kept > maxKept {
 			return nil, refuse(400, "the result files hold more than %d MB together", maxKept>>20)
 		}
 		a.Sizing = note

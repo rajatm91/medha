@@ -107,6 +107,11 @@ func TestSizingReadFromRunDir(t *testing.T) {
 	if got, none := ReadSizing(a, root), ReadSizing(b, root); got != "context 65536, 8 pods" || none != "" {
 		t.Fatalf("%q %q", got, none)
 	}
+	// The note is one line and is stored with every attempt: a long one is not read.
+	long := runstest.Make(t, root, runstest.Run{Plan: "direct", RunDate: "d", Job: "gp-chat", Attempt: "t1", Stages: ladder, Sizing: strings.Repeat("x", 5<<10)})
+	if got := ReadSizing(long, root); got != "" {
+		t.Fatalf("read a note of %d bytes", len(got))
+	}
 	// The note is above the attempt: it is not read when that is above the allowed folder, or through a link.
 	if got := ReadSizing(a, filepath.Dir(a)); got != "" {
 		t.Fatalf("read a note outside the allowed folder: %q", got)
@@ -155,6 +160,14 @@ func TestOversizedFileIsRefused(t *testing.T) {
 	}
 	if _, err := ParseAttempt(d, nil); err == nil || !strings.Contains(err.Error(), "8 MB together") {
 		t.Fatalf("error %v, want one naming the limit of the attempt", err)
+	}
+	// Thousands of empty stage files are a few kilobytes on disk, and a stage in memory each.
+	d = runstest.Make(t, t.TempDir(), runstest.Run{Plan: "tiered", RunDate: "d", Job: "gp-chat", Attempt: "t1", Stages: ladder})
+	for i := 0; i < 8200; i++ {
+		os.WriteFile(filepath.Join(d, fmt.Sprintf("stage_%d_lifecycle_metrics.json", i)), []byte("{}"), 0o644)
+	}
+	if _, err := ParseAttempt(d, nil); err == nil || !strings.Contains(err.Error(), "8 MB together") {
+		t.Fatalf("error %v, want the limit of the attempt to count files, not only bytes", err)
 	}
 }
 
